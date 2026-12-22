@@ -1,0 +1,11 @@
+# Keep Gradle scripts runnable and historical snapshots reproducible.
+* text=auto eol=lf
+gradlew text eol=lf
+gradle/wrapper/gradle-wrapper.properties -text
+src/main/java/dev/blick/LiveView.java -text diff=java
+src/main/resources/**/*.json -text
+
+*.jar binary
+*.png binary
+*.gif binary
+*.ogg binary

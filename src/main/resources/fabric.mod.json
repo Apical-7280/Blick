@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "blick",
+  "version": "0.1.0",
+  "name": "Blick · 同屏战术",
+  "description": "Shared sightlines, tactical pings and overhead emotes",
+  "environment": "*",
+  "mixins": ["blick.mixins.json"],
+  "entrypoints": {
+    "main": ["dev.blick.Blick"],
+    "client": ["dev.blick.BlickClient"]
+  },
+  "depends": {"fabricloader": ">=0.17.3", "minecraft": "1.20.1", "fabric-api": "*", "java": ">=17"}
+}
