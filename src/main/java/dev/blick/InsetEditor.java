@@ -90,14 +90,14 @@ final class InsetEditor extends Screen {
     @Override
     public void render(DrawContext c, int mx, int my, float delta) {
         InsetEditor.Box r = bounds(this.width, this.height);
-        TacticalUi.corners(c, r.x - 3, r.y - 3, r.w + 6, r.h + 22, 10, this.moving ? -12430 : -8853054);
+        TacticalUi.corners(c, r.x - 3, r.y - 3, r.w + 6, r.h + 22, 10, this.moving ? -12430 : TacticalUi.ACCENT);
         String pct = layout.size + "%";
         c.fill(r.x + 3, r.y + 3, r.x + 34, r.y + 18, -368042970);
-        c.drawTextWithShadow(this.textRenderer, pct, r.x + 7, r.y + 6, -8853054);
+        c.drawTextWithShadow(this.textRenderer, pct, r.x + 7, r.y + 6, TacticalUi.ACCENT);
         String tip = "拖动定位   滚轮缩放   右键重置   松键保存   Esc 取消";
         int half = this.textRenderer.getWidth(tip) / 2 + 8;
-        c.fill(this.width / 2 - half, this.height - 24, this.width / 2 + half, this.height - 5, -15721434);
-        c.drawCenteredTextWithShadow(this.textRenderer, tip, this.width / 2, this.height - 19, -1050369);
+        c.fill(this.width / 2 - half, this.height - 24, this.width / 2 + half, this.height - 5, TacticalUi.PANEL);
+        c.drawCenteredTextWithShadow(this.textRenderer, tip, this.width / 2, this.height - 19, -787713);
     }
 
     @Override

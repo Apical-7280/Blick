@@ -203,7 +203,7 @@ public final class LiveView {
     static void syncSubscription(MinecraftClient mc) {
         UUID target = preview != null ? preview : (remote(mc) ? watching : null);
         if (target != null && !ClientPlayNetworking.canSend(Wire.DEMAND)) {
-            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.6");
+            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.7");
             watching = preview = target = null;
         }
 

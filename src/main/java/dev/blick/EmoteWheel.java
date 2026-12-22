@@ -9,6 +9,7 @@ import net.minecraft.util.Identifier;
 
 final class EmoteWheel extends Screen {
     private final Identifier[] images = new Identifier[8];
+    private final WheelMotion motion = new WheelMotion();
     private int page;
     private int hover = -1;
 
@@ -63,7 +64,7 @@ final class EmoteWheel extends Screen {
 
     private void drawIcon(DrawContext c, int i, int x, int y, int size) {
         if (this.images[i] == null) {
-            c.drawCenteredTextWithShadow(this.textRenderer, "?", x, y - 4, -6178618);
+            c.drawCenteredTextWithShadow(this.textRenderer, "?", x, y - 4, TacticalUi.MUTED);
         } else {
             RenderSystem.enableBlend();
             c.drawTexture(this.images[i], x - size / 2, y - size / 2, size, size, 0.0F, 0.0F, 32, 32, 32, 32);
@@ -82,33 +83,28 @@ final class EmoteWheel extends Screen {
         c.fill(0, 0, this.width, this.height, 1410341412);
         c.getMatrices().push();
         c.getMatrices().translate(0.0F, 0.0F, 100.0F);
-        c.draw();
-        TacticalUi.arc(c, x, y, 0.0, r + 3, 0.0, Math.PI * 2, -150400485);
+        this.motion.begin(c, x, y, r, inner, this.hover, this.page, TacticalUi.ACCENT);
 
         for (int i = 0; i < this.count(); i++) {
             double a = i * step - (Math.PI / 2);
-            double from = a - step / 2.0 + 0.017;
-            double to = a + step / 2.0 - 0.017;
             boolean over = i == this.hover;
-            TacticalUi.arc(c, x, y, inner + 1, r, from, to, over ? -14265009 : -15127754);
-            TacticalUi.arc(c, x, y, r - (over ? 4 : 2), r, from, to, over ? -8853054 : (this.page * 8 + i == Emotes.selected() ? -12430 : -13613742));
-            int ix = x + (int)Math.round(0.68 * r * Math.cos(a));
-            int iy = y + (int)Math.round(0.68 * r * Math.sin(a));
+            int offset = this.motion.sector(c, x, y, r, inner, a, step, over, this.page * 8 + i == Emotes.selected() ? -12430 : TacticalUi.ACCENT);
+            int ix = x + (int)Math.round(offset * Math.cos(a));
+            int iy = y + (int)Math.round(offset * Math.sin(a));
             this.drawIcon(c, i, ix, iy, over ? 36 : 28);
         }
 
         if (this.hover >= 0) {
             this.drawIcon(c, this.hover, x, y - 7, 26);
             String name = this.images[this.hover] == null ? "无法读取" : Emotes.name(this.page * 8 + this.hover);
-            c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(name, inner * 2 - 10), x, y + 10, -1050369);
+            c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(name, inner * 2 - 10), x, y + 10, -787713);
         } else {
-            c.drawCenteredTextWithShadow(this.textRenderer, "取消", x, y - 4, -6178618);
+            c.drawCenteredTextWithShadow(this.textRenderer, "取消", x, y - 4, TacticalUi.MUTED);
         }
 
+        this.motion.end(c);
         String tip = (this.pages() > 1 ? this.page + 1 + "/" + this.pages() + "  滚轮换页   " : "") + "松键发送   回中取消";
-        int half = this.textRenderer.getWidth(tip) / 2 + 7;
-        c.fill(x - half, y + r + 6, x + half, y + r + 22, -15721434);
-        c.drawCenteredTextWithShadow(this.textRenderer, tip, x, y + r + 10, -1050369);
+        WheelMotion.hint(c, x, y + r + 6, this.width, tip, TacticalUi.ACCENT);
         c.getMatrices().pop();
     }
 

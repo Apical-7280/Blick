@@ -156,6 +156,7 @@ public final class BlickClient implements ClientModInitializer {
         ClientPlayConnectionEvents.DISCONNECT.register((h, mc) -> reset());
         HudRenderCallback.EVENT.register(BlickClient::hud);
         WorldRenderEvents.AFTER_ENTITIES.register(Emotes::render);
+        WorldRenderEvents.LAST.register(SignalBeacon::draw);
     }
 
     private static void reset() {
@@ -524,7 +525,7 @@ public final class BlickClient implements ClientModInitializer {
                 sy = place(occupied, sx, Math.min(sy, h - 91), half, Math.abs(height) > 3, h);
                 if (sy >= 0) {
                     int color = 0xFF000000 | Wire.COLORS[p.type];
-                    ctx.fill(sx - half - 15, sy - 4, sx + half, sy + 12, -368305371);
+                    ctx.fill(sx - half - 15, sy - 4, sx + half, sy + 12, TacticalUi.alpha(TacticalUi.PANEL, 238));
                     TacticalUi.glyph(ctx, p.type, sx - half - 7, sy + 4, 1, color);
                     int length = Math.round((2 * half + 15) * MathHelper.clamp((float)(p.expires - Util.getMeasuringTimeMs()) / p.lifetime(), 0.0F, 1.0F));
                     ctx.fill(sx - half - 15, sy + 11, sx - half - 15 + length, sy + 12, color);
@@ -549,21 +550,21 @@ public final class BlickClient implements ClientModInitializer {
                 int split = 31 + mc.textRenderer.getWidth(player);
                 ctx.getMatrices().push();
                 ctx.getMatrices().translate(badge.left() - 7, badge.top() - 7, 0.0F);
-                ctx.fill(7, 7, split + mc.textRenderer.getWidth(status) + 17, 27, -351462620);
-                ctx.fill(7, 7, 9, 27, -8853054);
+                ctx.fill(7, 7, split + mc.textRenderer.getWidth(status) + 17, 27, TacticalUi.alpha(TacticalUi.PANEL, 239));
+                ctx.fill(7, 7, 9, 27, TacticalUi.ACCENT);
                 TacticalUi.face(ctx, LiveView.watching, 13, 11, 12);
-                ctx.drawTextWithShadow(mc.textRenderer, player, 30, 13, -1050369);
-                ctx.fill(split + 3, 12, split + 4, 22, -13613742);
-                ctx.drawTextWithShadow(mc.textRenderer, status, split + 10, 13, -8853054);
+                ctx.drawTextWithShadow(mc.textRenderer, player, 30, 13, -787713);
+                ctx.fill(split + 3, 12, split + 4, 22, TacticalUi.LINE);
+                ctx.drawTextWithShadow(mc.textRenderer, status, split + 10, 13, TacticalUi.ACCENT);
                 ctx.getMatrices().pop();
             }
 
             if (sharing != null) {
                 int x = sharing.left();
                 int y = sharing.top();
-                ctx.fill(x, y, x + 93, y + 20, -451929050);
-                ctx.fill(x + 6, y + 8, x + 10, y + 12, -8853054);
-                ctx.drawTextWithShadow(mc.textRenderer, "正在分享游戏视角", x + 15, y + 6, -8853054);
+                ctx.fill(x, y, x + 93, y + 20, TacticalUi.alpha(TacticalUi.PANEL, 231));
+                ctx.fill(x + 6, y + 8, x + 10, y + 12, TacticalUi.ACCENT);
+                ctx.drawTextWithShadow(mc.textRenderer, "正在分享游戏视角", x + 15, y + 6, TacticalUi.ACCENT);
             }
         }
     }

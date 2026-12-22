@@ -92,8 +92,8 @@ final class LocalView {
                         ctx.getMatrices().pop();
                     }
 
-                    ctx.fill(x - 2, y - 2, x + pw + 2, y + ph + 2, -15719645);
-                    ctx.fill(x - 1, y - 1, x + pw + 1, y + ph + 1, -8592195);
+                    ctx.fill(x - 2, y - 2, x + pw + 2, y + ph + 2, TacticalUi.PANEL);
+                    ctx.fill(x - 1, y - 1, x + pw + 1, y + ph + 1, TacticalUi.ACCENT);
                     ctx.draw();
                     GL30.glBindFramebuffer(36008, local.fbo);
                     GL30.glBlitFramebuffer(
@@ -112,9 +112,9 @@ final class LocalView {
                 ctx.fill(var31, cy - 4, var31 + 1, cy + 5, -1);
                 if (progress >= 0.99F) {
                     int top = y + ph + 1;
-                    ctx.fill(x - 2, top, x + pw + 2, top + 16, -15721434);
-                    TacticalUi.corners(ctx, x - 2, y - 2, pw + 4, ph + 4, 8, -8853054);
-                    ctx.drawTextWithShadow(mc.textRenderer, "本体", x + 4, top + 4, -8853054);
+                    ctx.fill(x - 2, top, x + pw + 2, top + 16, TacticalUi.PANEL);
+                    TacticalUi.corners(ctx, x - 2, y - 2, pw + 4, ph + 4, 8, TacticalUi.ACCENT);
+                    ctx.drawTextWithShadow(mc.textRenderer, "本体", x + 4, top + 4, TacticalUi.ACCENT);
                     String target = "未瞄准方块";
                     if (mc.crosshairTarget instanceof BlockHitResult hit && hit.getType() == Type.BLOCK) {
                         target = mc.world.getBlockState(hit.getBlockPos()).getBlock().getName().getString();
@@ -124,7 +124,7 @@ final class LocalView {
                     }
 
                     target = mc.textRenderer.trimToWidth(target, pw - 34);
-                    ctx.drawTextWithShadow(mc.textRenderer, target, x + pw - 4 - mc.textRenderer.getWidth(target), top + 4, -1050369);
+                    ctx.drawTextWithShadow(mc.textRenderer, target, x + pw - 4 - mc.textRenderer.getWidth(target), top + 4, -787713);
                 }
             }
         }

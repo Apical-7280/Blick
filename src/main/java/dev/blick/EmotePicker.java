@@ -146,35 +146,35 @@ final class EmotePicker extends Screen {
         int x = this.width / 2;
         int y = this.height / 2;
         int over = this.hit(mx, my);
-        c.fill(x - 120, y - 100, x + 120, y + 100, -15721434);
-        c.fill(x - 120, y - 100, x + 120, y - 75, -15127754);
-        c.fill(x - 120, y - 100, x - 118, y - 75, -8853054);
-        c.drawTextWithShadow(this.textRenderer, this.title, x - 108, y - 91, -1050369);
+        c.fill(x - 120, y - 100, x + 120, y + 100, TacticalUi.PANEL);
+        c.fill(x - 120, y - 100, x + 120, y - 75, TacticalUi.SURFACE);
+        c.fill(x - 120, y - 100, x - 118, y - 75, TacticalUi.ACCENT);
+        c.drawTextWithShadow(this.textRenderer, this.title, x - 108, y - 91, -787713);
         String count = this.index + 1 + " / " + Emotes.count();
-        c.drawTextWithShadow(this.textRenderer, count, x + 108 - this.textRenderer.getWidth(count), y - 91, -8853054);
+        c.drawTextWithShadow(this.textRenderer, count, x + 108 - this.textRenderer.getWidth(count), y - 91, TacticalUi.ACCENT);
         this.thumbnail(c, this.index, x, y - 43, 48);
-        c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(Emotes.name(this.index), 216), x, y - 11, -1050369);
+        c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(Emotes.name(this.index), 216), x, y - 11, -787713);
 
         for (int i = this.first(); i < this.first() + this.slots(); i++) {
             int pos = this.left() + 18 + (i - this.first()) * 36;
-            c.fill(pos - 16, y + 7, pos + 16, y + 39, i == this.index ? -14597831 : (over == i ? -13613742 : -15127754));
+            c.fill(pos - 16, y + 7, pos + 16, y + 39, i == this.index ? TacticalUi.SELECTED : (over == i ? TacticalUi.LINE : TacticalUi.SURFACE));
             if (i == this.index) {
-                c.drawBorder(pos - 16, y + 7, 32, 32, -8853054);
+                c.drawBorder(pos - 16, y + 7, 32, 32, TacticalUi.ACCENT);
             }
 
             this.thumbnail(c, i, pos, y + 23, 24);
         }
 
-        c.drawCenteredTextWithShadow(this.textRenderer, "<", x - 104, y + 19, over == -2 ? -8853054 : -1050369);
-        c.drawCenteredTextWithShadow(this.textRenderer, ">", x + 104, y + 19, over == -3 ? -8853054 : -1050369);
+        c.drawCenteredTextWithShadow(this.textRenderer, "<", x - 104, y + 19, over == -2 ? TacticalUi.ACCENT : -787713);
+        c.drawCenteredTextWithShadow(this.textRenderer, ">", x + 104, y + 19, over == -3 ? TacticalUi.ACCENT : -787713);
         String error = this.errors.getOrDefault(this.index, this.message);
         String tip = error.isEmpty() ? "拖入 PNG 导入   ·   滚轮或左右键切换" : error;
-        c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(tip, 224), x, y + 48, error.isEmpty() ? -6178618 : -12430);
-        c.fill(x - 108, y + 66, x - 10, y + 89, over == -4 ? -13613742 : -15127754);
-        c.fill(x, y + 66, x + 108, y + 89, this.errors.containsKey(this.index) ? -13613742 : (over == -5 ? -6160417 : -8853054));
-        c.drawCenteredTextWithShadow(this.textRenderer, "Esc  取消", x - 59, y + 73, -1050369);
+        c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(tip, 224), x, y + 48, error.isEmpty() ? TacticalUi.MUTED : -12430);
+        c.fill(x - 108, y + 66, x - 10, y + 89, over == -4 ? TacticalUi.LINE : TacticalUi.SURFACE);
+        c.fill(x, y + 66, x + 108, y + 89, this.errors.containsKey(this.index) ? TacticalUi.LINE : (over == -5 ? -787713 : TacticalUi.ACCENT));
+        c.drawCenteredTextWithShadow(this.textRenderer, "Esc  取消", x - 59, y + 73, -787713);
         String confirm = "Enter  选用";
-        c.drawText(this.textRenderer, confirm, x + 54 - this.textRenderer.getWidth(confirm) / 2, y + 73, -15721434, false);
+        c.drawText(this.textRenderer, confirm, x + 54 - this.textRenderer.getWidth(confirm) / 2, y + 73, TacticalUi.PANEL, false);
     }
 
     @Override
