@@ -58,11 +58,11 @@ final class LocalView {
             float t = progress * progress * (3.0F - 2.0F * progress);
             int w = mc.getWindow().getScaledWidth();
             int h = mc.getWindow().getScaledHeight();
-            int pw = Math.round(w * (1.0F - 0.66F * t));
-            int ph = Math.round(h * (1.0F - 0.66F * t));
-            int margin = Math.round(8.0F * t);
-            int x = w - pw - margin;
-            int y = margin;
+            InsetEditor.Box box = InsetEditor.bounds(w, h);
+            int pw = Math.round(w + (box.w() - w) * t);
+            int ph = Math.round(h + (box.h() - h) * t);
+            int x = Math.round(box.x() * t);
+            int y = Math.round(box.y() * t);
 
             try {
                 if (local == null || local.viewportWidth != width || local.viewportHeight != height) {

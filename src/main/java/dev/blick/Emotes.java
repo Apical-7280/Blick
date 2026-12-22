@@ -38,7 +38,7 @@ import net.minecraft.util.math.Vec3d;
 
 final class Emotes {
     static final Path DIR = FabricLoader.getInstance().getConfigDir().resolve("blick/emotes");
-    private static final String[] BUILTIN = new String[]{"笑脸", "爱心"};
+    private static final String[] BUILTIN = new String[]{"笑脸", "爱心", "惊讶", "眨眼", "难过", "得意"};
     private static List<Path> files = List.of();
     private static int selected;
     private static final Map<UUID, Emotes.Bubble> bubbles = new HashMap<>();
@@ -129,10 +129,14 @@ final class Emotes {
     }
 
     static void send() {
+        send(selected);
+    }
+
+    static void send(int index) {
         if (ClientPlayNetworking.canSend(Wire.EMOTE)) {
             byte[] data;
             try {
-                data = pixels(selected);
+                data = pixels(index);
             } catch (IOException e) {
                 MinecraftClient.getInstance().player.sendMessage(Text.literal("无法读取 PNG · " + e.getMessage()), true);
                 return;
@@ -152,10 +156,33 @@ final class Emotes {
                 double dx = (x - 15.5) / 14.0;
                 double dy = (15.5 - y) / 14.0;
                 int rgb = 0;
-                if (index == 0 && dx * dx + dy * dy < 1.0) {
+                if (index != 1 && dx * dx + dy * dy < 1.0) {
                     boolean eye = (Math.abs(x - 10) < 2 || Math.abs(x - 21) < 2) && y > 9 && y < 15;
                     boolean smile = Math.abs(dx) < 0.58 && Math.abs(dy + 0.48 - 0.7 * dx * dx) < 0.09;
-                    rgb = !eye && !smile ? -11421 : -11062996;
+                    if (index == 2) {
+                        smile = dx * dx + Math.pow(dy + 0.42, 2.0) < 0.048;
+                    }
+
+                    if (index == 3 && x > 16) {
+                        eye = Math.abs(x - 21) <= 3 && y == 12 + Math.abs(x - 21) / 2;
+                    }
+
+                    if (index == 4) {
+                        smile = Math.abs(dx) < 0.49 && Math.abs(dy + 0.29 + 0.76 * dx * dx) < 0.09;
+                    }
+
+                    if (index == 5) {
+                        eye = y >= 9 && (y < 12 || y < 16 && Math.abs(x - 16) > 1 && Math.abs(x - 16) < 11);
+                    }
+
+                    rgb = !eye && !smile ? (index == 4 ? -5911814 : -11421) : -11981519;
+                    if (index == 4 && Math.abs(x - 9) < 2 && y > 15 && y < 21) {
+                        rgb = -13071378;
+                    }
+
+                    if (index == 3 && y >= 16 && y <= 18 && (Math.abs(x - 7) < 3 || Math.abs(x - 24) < 3)) {
+                        rgb = -27536;
+                    }
                 }
 
                 if (index == 1 && Math.pow(dx * dx + dy * dy - 0.73, 3.0) - dx * dx * dy * dy * dy < 0.0) {

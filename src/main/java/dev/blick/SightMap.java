@@ -309,6 +309,7 @@ final class SightMap extends Screen {
                 int x = this.sx(pos.getX()) + this.scale / 2;
                 int y = this.sy(pos.getZ()) + this.scale / 2;
                 int color = 0xFF000000 | Wire.COLORS[ping.type()];
+                TacticalUi.pulse(c, ping, x, y, 30);
                 c.fill(x - 7, y - 7, x + 8, y + 8, -267379674);
                 c.drawBorder(x - 7, y - 7, 15, 15, color);
                 TacticalUi.glyph(c, ping.type(), x, y, 1, color);

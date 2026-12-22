@@ -14,6 +14,7 @@ import net.minecraft.client.render.GameRenderer;
 import net.minecraft.client.render.Tessellator;
 import net.minecraft.client.render.VertexFormats;
 import net.minecraft.client.render.VertexFormat.DrawMode;
+import net.minecraft.util.Util;
 import org.joml.Matrix4f;
 
 final class TacticalUi {
@@ -92,6 +93,22 @@ final class TacticalUi {
 
         BufferRenderer.drawWithGlobalProgram(buffer.end());
         RenderSystem.disableBlend();
+    }
+
+    static void pulse(DrawContext ctx, BlickClient.Ping ping, int x, int y, int max) {
+        long elapsed = 5500L - (ping.expires() - Util.getMeasuringTimeMs());
+        if (elapsed >= 0L && elapsed < 1400L) {
+            ctx.draw();
+
+            for (int i = 0; i < 2; i++) {
+                double t = (elapsed - i * 320) / 1080.0;
+                if (!(t < 0.0) && !(t >= 1.0)) {
+                    double radius = 5.0 + (max - 5) * (1.0 - (1.0 - t) * (1.0 - t));
+                    int color = (int)(212.0 * (1.0 - t)) << 24 | Wire.COLORS[ping.type()];
+                    arc(ctx, x, y, radius - (2.0 - t), radius, 0.0, Math.PI * 2, color);
+                }
+            }
+        }
     }
 
     static void glyph(DrawContext ctx, int id, int cx, int cy, int size, int color) {

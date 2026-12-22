@@ -146,7 +146,7 @@ public final class LiveView {
     static void syncSubscription(MinecraftClient mc) {
         UUID target = preview != null ? preview : (remote(mc) ? watching : null);
         if (target != null && !ClientPlayNetworking.canSend(Wire.DEMAND)) {
-            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.2");
+            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.3");
             watching = preview = target = null;
         }
 
@@ -326,6 +326,11 @@ public final class LiveView {
     public static void background(DrawContext ctx) {
         MinecraftClient mc = MinecraftClient.getInstance();
         LocalView.compose(ctx, mc, remote(mc));
+    }
+
+    public static int toastOffset(int w, int h) {
+        InsetEditor.Box box = InsetEditor.bounds(w, h);
+        return box.x() + box.w() > w - 163 && box.y() < 100 ? box.y() + box.h() + 22 : 0;
     }
 
     public static boolean insetActive() {

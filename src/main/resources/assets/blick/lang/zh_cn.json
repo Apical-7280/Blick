@@ -1,1 +1,11 @@
-{"category.blick":"同屏战术","key.blick.observe":"按住观察","key.blick.cycle":"选择下一名玩家","key.blick.map":"共享视野地图","key.blick.signal":"点按标记 / 长按信号轮盘","key.blick.emote":"发送头顶表情","key.blick.choose_emote":"导入和选择头顶表情","key.blick.quick_map":"按住查看战术地图与队友实况"}
+{
+  "category.blick": "同屏战术",
+  "key.blick.observe": "按住观察",
+  "key.blick.cycle": "选择下一名玩家",
+  "key.blick.map": "共享视野地图",
+  "key.blick.signal": "点按标记 / 长按信号轮盘",
+  "key.blick.emote": "点按发送 / 长按表情轮盘",
+  "key.blick.choose_emote": "导入和选择头顶表情",
+  "key.blick.quick_map": "按住查看战术地图与队友实况",
+  "key.blick.interact": "按住操作小地图或调整本体小窗"
+}

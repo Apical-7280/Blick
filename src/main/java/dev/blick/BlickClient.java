@@ -40,12 +40,14 @@ public final class BlickClient implements ClientModInitializer {
     private static KeyBinding observe;
     private static KeyBinding cycle;
     private static KeyBinding map;
-    private static KeyBinding emote;
     private static KeyBinding nextEmote;
+    static KeyBinding emote;
+    static KeyBinding interact;
     static KeyBinding signal;
     static KeyBinding quickMap;
     static int kind = 8;
     private static int held;
+    private static int emoteHeld;
     private static BlockPos pressedAt;
     private static boolean wasWatching;
     private static ClientWorld lastWorld;
@@ -53,13 +55,15 @@ public final class BlickClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        observe = key("observe", 86);
-        cycle = key("cycle", 93);
         boolean xaero = FabricLoader.getInstance().isModLoaded("xaeroworldmap");
+        observe = key("observe", 86);
+        cycle = key("cycle", xaero ? 91 : 93);
         map = key("map", xaero ? 74 : 77);
         signal = key("signal", 71);
         quickMap = key("quick_map", 72);
-        emote = key("emote", 66);
+        interact = key("interact", 342);
+        boolean mini = FabricLoader.getInstance().isModLoaded("xaerominimap");
+        emote = key("emote", mini ? 75 : 66);
         nextEmote = key("choose_emote", 78);
         Emotes.reload();
         LiveView.register();
@@ -79,6 +83,8 @@ public final class BlickClient implements ClientModInitializer {
                 mc.execute(() -> {
                     if (mc.currentScreen instanceof SightMap sm) {
                         sm.update(id, name, pos, cells);
+                    } else if (mc.currentScreen instanceof CornerMap cm) {
+                        cm.update(id, name, pos, cells);
                     } else {
                         XaeroBridge.update(id, name, pos, cells);
                     }
@@ -121,7 +127,7 @@ public final class BlickClient implements ClientModInitializer {
         LiveView.reset();
         Emotes.clear();
         pings.clear();
-        held = 0;
+        held = emoteHeld = 0;
         wasWatching = false;
         lastWorld = null;
     }
@@ -164,12 +170,16 @@ public final class BlickClient implements ClientModInitializer {
             Emotes.tick();
             pings.removeIf(p -> p.expires < Util.getMeasuringTimeMs());
             if (mc.currentScreen != null) {
-                if (LiveView.watching != null && !observationKeyDown(mc)) {
+                if (mc.currentScreen instanceof InsetEditor && !LiveView.remote(mc)) {
+                    mc.setScreen(null);
+                }
+
+                if (LiveView.watching != null && !(mc.currentScreen instanceof InsetEditor) && !observationKeyDown(mc)) {
                     LiveView.watch(mc, null);
                     wasWatching = false;
                 }
 
-                held = 0;
+                held = emoteHeld = 0;
             } else {
                 while (cycle.wasPressed()) {
                     List<UUID> list = roster(mc);
@@ -201,7 +211,14 @@ public final class BlickClient implements ClientModInitializer {
                 }
 
                 if (ClientPlayNetworking.canSend(Wire.SIGNAL)) {
-                    if (quickMap.wasPressed() && quickMap.isPressed()) {
+                    if (interact.wasPressed() && interact.isPressed()) {
+                        if (LiveView.remote(mc)) {
+                            mc.setScreen(new InsetEditor());
+                        } else {
+                            LiveView.watch(mc, null);
+                            mc.setScreen(new CornerMap());
+                        }
+                    } else if (quickMap.wasPressed() && quickMap.isPressed()) {
                         LiveView.watch(mc, null);
                         mc.setScreen(new SightMap(true));
                     } else if (map.wasPressed()) {
@@ -209,8 +226,19 @@ public final class BlickClient implements ClientModInitializer {
                     } else if (nextEmote.wasPressed()) {
                         mc.setScreen(new EmotePicker());
                     } else {
-                        if (emote.wasPressed()) {
-                            Emotes.send();
+                        boolean tapped = emote.wasPressed();
+                        if (emote.isPressed()) {
+                            if (++emoteHeld >= 4) {
+                                mc.setScreen(new EmoteWheel());
+                                emoteHeld = 0;
+                                return;
+                            }
+                        } else {
+                            if (tapped || emoteHeld > 0) {
+                                Emotes.send();
+                            }
+
+                            emoteHeld = 0;
                         }
 
                         boolean clicked = signal.wasPressed();
@@ -238,6 +266,22 @@ public final class BlickClient implements ClientModInitializer {
 
     private static int axis(long window, int key) {
         return InputUtil.isKeyPressed(window, key) ? 1 : 0;
+    }
+
+    static void resumeObservation(MinecraftClient mc) {
+        if (LiveView.watching != null) {
+            observe.setPressed(observationKeyDown(mc));
+        }
+    }
+
+    static boolean endObservation(MinecraftClient mc, int key, int scan, int button) {
+        if (button < 0 ? observe.matchesKey(key, scan) : observe.matchesMouse(button)) {
+            LiveView.watch(mc, null);
+            wasWatching = false;
+            return true;
+        } else {
+            return false;
+        }
     }
 
     private static boolean observationKeyDown(MinecraftClient mc) {
@@ -324,14 +368,25 @@ public final class BlickClient implements ClientModInitializer {
             Vec3d right = Vec3d.fromPolar(0.0F, yaw + 90.0F);
             Vec3d up = right.crossProduct(f);
             ArrayList<BlickClient.HudBox> occupied = new ArrayList<>();
+            MiniProjection mini = MiniProjection.current();
+            int badgeX = 0;
+            if (mini != null) {
+                int r = mini.radius() + 6;
+                occupied.add(new BlickClient.HudBox(mini.x() - r, mini.y() - r, mini.x() + r, mini.y() + r + 14));
+                if (mini.x() - r < 155 && mini.y() - r < 30) {
+                    badgeX = mini.x() + r;
+                }
+            }
+
             occupied.add(new BlickClient.HudBox(w / 2 - 11, h / 2 - 11, w / 2 + 11, h / 2 + 11));
             occupied.add(new BlickClient.HudBox(w / 2 - 96, h - (mc.interactionManager.hasStatusBars() ? 51 : 25), w / 2 + 96, h));
             if (LiveView.watching != null) {
-                occupied.add(new BlickClient.HudBox(5, 5, Math.min(170, w / 2), 29));
+                occupied.add(new BlickClient.HudBox(5 + badgeX, 5, Math.min(170, w / 2) + badgeX, 29));
             }
 
+            InsetEditor.Box inset = InsetEditor.bounds(w, h);
             if (LiveView.insetActive()) {
-                occupied.add(new BlickClient.HudBox((int)(w * 0.66) - 12, 0, w, (int)(h * 0.34) + 29));
+                occupied.add(new BlickClient.HudBox(inset.x() - 3, inset.y() - 3, inset.x() + inset.w() + 3, inset.y() + inset.h() + 19));
             }
 
             for (int i = pings.size() - 1; i >= 0; i--) {
@@ -368,8 +423,15 @@ public final class BlickClient implements ClientModInitializer {
                 String label = (edge ? arrow : "") + Wire.NAMES[p.type] + " " + Math.round(d.length()) + "m";
                 int half = mc.textRenderer.getWidth(label) / 2 + 3;
                 sx = MathHelper.clamp(sx, half + 19, w - half - 5);
-                if (LiveView.insetActive() && sx + half > w * 0.66 - 14.0 && sy < h * 0.34 + 34.0) {
-                    sy = (int)(h * 0.34) + 35;
+                if (LiveView.insetActive() && inset.contains(MathHelper.clamp(inset.x() + inset.w() / 2, sx - half - 15, sx + half), sy)) {
+                    int bottom = inset.y() + inset.h() + 25;
+                    sy = bottom < h - 25 ? bottom : inset.y() - 25;
+                }
+
+                int pulseX = (int)(w * 0.5 + dx);
+                int pulseY = (int)(h * 0.5 + dy);
+                if ((!LiveView.insetActive() || !inset.contains(pulseX, pulseY)) && (mini == null || !mini.inside(pulseX, pulseY))) {
+                    TacticalUi.pulse(ctx, p, pulseX, pulseY, edge ? 18 : 30);
                 }
 
                 sy = place(occupied, sx, sy, half, Math.abs(height) > 3, h);
@@ -394,12 +456,19 @@ public final class BlickClient implements ClientModInitializer {
                 }
 
                 int split = 31 + mc.textRenderer.getWidth(player);
+                ctx.getMatrices().push();
+                ctx.getMatrices().translate(badgeX, 0.0F, 0.0F);
+                if (LiveView.insetActive() && inset.x() < badgeX + split + 55 && inset.x() + inset.w() > badgeX && inset.y() < 32) {
+                    ctx.getMatrices().translate(0.0F, inset.y() + inset.h() + 15, 0.0F);
+                }
+
                 ctx.fill(7, 7, split + mc.textRenderer.getWidth(status) + 17, 27, -351462620);
                 ctx.fill(7, 7, 9, 27, -8853054);
                 TacticalUi.face(ctx, LiveView.watching, 13, 11, 12);
                 ctx.drawTextWithShadow(mc.textRenderer, player, 30, 13, -1050369);
                 ctx.fill(split + 3, 12, split + 4, 22, -13613742);
                 ctx.drawTextWithShadow(mc.textRenderer, status, split + 10, 13, -8853054);
+                ctx.getMatrices().pop();
             }
 
             if (LiveView.casting) {

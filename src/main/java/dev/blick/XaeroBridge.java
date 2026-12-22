@@ -281,6 +281,7 @@ final class XaeroBridge {
                 double tx = left + (ping.pos().getX() + 0.5) * px;
                 double ty = top + (ping.pos().getZ() + 0.5) * px;
                 if (tx >= 0.0 && ty >= 0.0 && tx < this.screen.width && ty < this.screen.height) {
+                    TacticalUi.pulse(ctx, ping, (int)tx, (int)ty, 24);
                     TacticalUi.glyph(ctx, ping.type(), (int)tx, (int)ty, 1, 0xFF000000 | Wire.COLORS[ping.type()]);
                 }
             }
