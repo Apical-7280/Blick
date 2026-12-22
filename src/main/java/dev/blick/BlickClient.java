@@ -20,11 +20,11 @@ import net.minecraft.world.RaycastContext;
 import org.lwjgl.glfw.GLFW;
 
 public final class BlickClient implements ClientModInitializer {
-    private static KeyBinding observe, cycle, map, nextEmote;
+    static KeyBinding observe, cycle, map, nextEmote;
     static KeyBinding emote, interact, assist, reply, settings;
     static KeyBinding swap;
-    private static KeyBinding closer,farther;
-    private static UUID assisting;
+    static KeyBinding closer,farther;
+    private static UUID assisting,pinned;
     static KeyBinding signal,quickMap;
     static int kind=8;
     private static int held,emoteHeld;
@@ -101,7 +101,7 @@ public final class BlickClient implements ClientModInitializer {
         WorldRenderEvents.LAST.register(SignalBeacon::draw);
     }
     private static void reset() {
-        Party.reset(); Atlas.reset(); LiveView.reset(); assisting=null; AllyAlerts.clear(); Emotes.clear(); pings.clear(); held=emoteHeld=0; wasWatching=false; lastWorld=null;
+        Party.reset(); Atlas.reset(); LiveView.reset(); assisting=pinned=null; AllyAlerts.clear(); Emotes.clear(); pings.clear(); held=emoteHeld=0; wasWatching=false; lastWorld=null;
     }
     private static KeyBinding key(String name,int code) {
         return KeyBindingHelper.registerKeyBinding(new KeyBinding("key.blick."+name,InputUtil.Type.KEYSYM,code,"category.blick"));
@@ -110,6 +110,37 @@ public final class BlickClient implements ClientModInitializer {
     static String name(MinecraftClient mc,UUID id) {
         var entry=mc.getNetworkHandler().getPlayerListEntry(id);
         return entry==null?"玩家":entry.getProfile().getName();
+    }
+    static boolean pinned(UUID id){return id!=null && id.equals(pinned);}
+    static void stopPin(UUID id){if(pinned(id))pinned=null;}
+    private static void returnToPin(MinecraftClient mc){
+        if(pinned!=null)LiveView.selected=pinned;
+        LiveView.watch(mc,pinned);
+        if(pinned!=null && pinned.equals(LiveView.watching)){
+            Lens.swapped=true;
+            LiveView.syncSubscription(mc);
+        }
+    }
+    static void portrait(MinecraftClient mc,UUID id,boolean pin){
+        if(id==null || !Party.allowed(mc,id) || Party.hp(id)<=0 || id.equals(mc.player.getUuid()))return;
+        if(pin && pinned(id)){
+            pinned=null;
+            if(!wasWatching)LiveView.watch(mc,null);
+            hint(mc,"已取消固定");
+            return;
+        }
+        LiveView.selected=id;
+        if(pin || pinned!=null && !wasWatching)pinned=id;
+        if(mc.currentScreen instanceof CornerMap){
+            hint(mc,(pin?"已固定小窗 · ":"观察目标 · ")+name(mc,id));
+            return;
+        }
+        if(!wasWatching)returnToPin(mc);
+        else{
+            if(assisting!=null)assisting=id;
+            LiveView.watch(mc,id);
+            LiveView.syncSubscription(mc);
+        }
     }
     private static void tick(MinecraftClient mc) {
         if(mc.player==null || mc.world==null || mc.getNetworkHandler()==null) return;
@@ -121,12 +152,22 @@ public final class BlickClient implements ClientModInitializer {
         if (LiveView.watching!=null && mc.getNetworkHandler().getPlayerListEntry(LiveView.watching)==null)
             LiveView.watch(mc,null);
         Party.tick(mc);Atlas.tick(mc);
+        if(pinned!=null && (!mc.player.isAlive() || !Party.allowed(mc,pinned) || Party.hp(pinned)<=0
+                || mc.getNetworkHandler().getPlayerListEntry(pinned)==null)){
+            if(pinned.equals(LiveView.watching))LiveView.watch(mc,null);
+            pinned=null;
+        }
         LiveView.tick(mc);
+        BodyStatus.tick(mc);
         AllyAlerts.tick(mc);
         Emotes.tick(); pings.removeIf(p->p.expires<Util.getMeasuringTimeMs());
         if(mc.currentScreen!=null) {
-            if(mc.currentScreen instanceof InsetEditor && !LiveView.remote(mc)
-                    || mc.currentScreen instanceof OrbitEditor && LiveView.near(mc)==null){mc.setScreen(null);return;}
+            if(mc.currentScreen instanceof InsetEditor && !LiveView.remote(mc)){
+                mc.setScreen(LiveView.near(mc)==null?null:new OrbitEditor());return;
+            }
+            if(mc.currentScreen instanceof OrbitEditor && LiveView.near(mc)==null){
+                mc.setScreen(LiveView.remote(mc)?new InsetEditor():null);return;
+            }
             if (LiveView.watching!=null && !(mc.currentScreen instanceof InsetEditor || mc.currentScreen instanceof OrbitEditor) && !keyDown(mc,assisting==null?observe:assist)) {
                 LiveView.watch(mc,null); assisting=null; wasWatching=false;
             }
@@ -138,25 +179,34 @@ public final class BlickClient implements ClientModInitializer {
             var list=Party.roster();
             LiveView.selected=list.isEmpty()?mc.player.getUuid():list.get((list.indexOf(LiveView.selected)+1)%list.size());
             hint(mc,"观察目标 · "+name(mc,LiveView.selected));
+            if(!wasWatching && pinned!=null && !list.isEmpty())pinned=LiveView.selected;
             if(assisting==null && LiveView.watching!=null) LiveView.watch(mc,LiveView.selected);
         }
         // Latch the alert that was visible on key-down. New damage never steals the camera.
         if(assist.wasPressed() && assist.isPressed()) {
             assisting=AllyAlerts.focus();
-            if(assisting!=null)LiveView.watch(mc,assisting);
+            if(assisting!=null){
+                Lens.swapped=false;
+                LiveView.watch(mc,assisting);
+                LiveView.syncSubscription(mc);
+            }
             else hint(mc,"当前没有可观察的受伤队友");
         }
         if(assisting!=null && (!assist.isPressed() || !assisting.equals(LiveView.watching) || AllyAlerts.down(assisting))){
             assisting=null;
             wasWatching=false;
+            if(!observe.isPressed())returnToPin(mc);
         }
         boolean down=observe.isPressed() || assisting!=null;
         if(assisting==null && down && !wasWatching) {
-            if(LiveView.selected==null || mc.getNetworkHandler().getPlayerListEntry(LiveView.selected)==null)
+            if(LiveView.selected==null || mc.getNetworkHandler().getPlayerListEntry(LiveView.selected)==null
+                    || !LiveView.selected.equals(mc.player.getUuid()) && Party.hp(LiveView.selected)<=0)
                 LiveView.selected=Party.roster().stream().findFirst().orElse(mc.player.getUuid());
+            Lens.swapped=false;
             LiveView.watch(mc,LiveView.selected);
+            LiveView.syncSubscription(mc);
         }
-        if(!down && LiveView.watching!=null) LiveView.watch(mc,null);
+        if(!down && (wasWatching || !Objects.equals(LiveView.watching,pinned)))returnToPin(mc);
         wasWatching=down;
         boolean flip=swap.wasPressed(),plus=closer.wasPressed(),minus=farther.wasPressed();
         if(LiveView.watching!=null){
@@ -208,7 +258,7 @@ public final class BlickClient implements ClientModInitializer {
     static boolean endObservation(MinecraftClient mc,int key,int scan,int button){
         var binding=assisting==null?observe:assist;
         if(!(button<0?binding.matchesKey(key,scan):binding.matchesMouse(button)))return false;
-        assisting=null;LiveView.watch(mc,null);wasWatching=false;return true;
+        assisting=null;returnToPin(mc);wasWatching=false;return true;
     }
     private static boolean keyDown(MinecraftClient mc,KeyBinding binding) {
         var key=KeyBindingHelper.getBoundKeyOf(binding);
@@ -219,15 +269,17 @@ public final class BlickClient implements ClientModInitializer {
             default -> binding.isPressed();
         };
     }
-    static BlockPos aim(MinecraftClient mc,Camera camera) {
-        Vec3d eye=camera.getPos();
-        var hit=mc.world.raycast(new RaycastContext(eye,eye.add(Vec3d.fromPolar(camera.getPitch(),camera.getYaw()).multiply(Wire.SIGHT)),
+    static BlockPos aim(MinecraftClient mc,Camera camera,FrameAxes axes) {
+        Vec3d eye=axes==null?camera.getPos():camera.getPos().add(axes.offset());
+        Vec3d ray=axes==null?Vec3d.fromPolar(camera.getPitch(),camera.getYaw()):axes.ray(0,0);
+        var hit=mc.world.raycast(new RaycastContext(eye,eye.add(ray.multiply(Wire.SIGHT)),
                 RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.ANY,mc.player));
         return hit.getType()==HitResult.Type.BLOCK?hit.getBlockPos():null;
     }
     static BlockPos target(MinecraftClient mc) {
+        if(LocalView.moving())return null;
         if(!Lens.swapped && LiveView.remote(mc)) return LiveView.fresh() && !LiveView.transitioning() ? LiveView.remoteHit : null;
-        return aim(mc,mc.gameRenderer.getCamera());
+        return aim(mc,mc.gameRenderer.getCamera(),null);
     }
     static void send(MinecraftClient mc,BlockPos pos,int type) {
         if(pos==null) { hint(mc,"请瞄准可见方块"); return; }
@@ -238,31 +290,12 @@ public final class BlickClient implements ClientModInitializer {
         boolean overlaps(int l,int t,int r,int b) {return l<right && r>left && t<bottom && b>top;}
     }
 
-    // Keep the newest signal closest to the projected point. Older signals fan out vertically.
-    private static int place(List<HudBox> occupied,int x,int y,int half,boolean altitude,int h) {
-        int left=x-half-17,right=x+half+2,below=altitude?22:13;
-        int base=MathHelper.clamp(y,7,h-below-2);
-        for(int i=0;i<=12;i++){
-            int offset=(i+1)/2 * (i%2==0?1:-1);
-            int row=base+offset*19;
-            if(row<7 || row+below>h-2)continue;
-            boolean clear=true;
-            for(var box:occupied)if(box.overlaps(left,row-5,right,row+below)){clear=false;break;}
-            if(clear) {
-                occupied.add(new HudBox(left,row-5,right,row+below));
-                return row;
-            }
-        }
-        return -1;
-    }
     private static void hud(DrawContext ctx,float delta) {
         var mc=MinecraftClient.getInstance(); if(mc.player==null || mc.options.hudHidden || mc.currentScreen instanceof HudLayout) return;
         int w=mc.getWindow().getScaledWidth(), h=mc.getWindow().getScaledHeight();
         Camera cam=mc.gameRenderer.getCamera();
         boolean remote=!Lens.swapped && LiveView.remote(mc) && LiveView.fresh();
         Vec3d eye=remote?LiveView.remoteEye:cam.getPos();
-        float yaw=remote?LiveView.remoteYaw:cam.getYaw(), pitch=remote?LiveView.remotePitch:cam.getPitch();
-        Vec3d f=Vec3d.fromPolar(pitch,yaw), right=Vec3d.fromPolar(0,yaw+90), up=right.crossProduct(f);
         var occupied=new ArrayList<HudBox>();
         var mini=MiniProjection.current();
         if(mini!=null){
@@ -274,9 +307,13 @@ public final class BlickClient implements ClientModInitializer {
         var inset=InsetEditor.bounds(w,h);
         if(LiveView.insetActive()) occupied.add(new HudBox(inset.x()-3,inset.y()-3,inset.x()+inset.w()+3,inset.y()+inset.h()+19));
         HudBox badge=null,sharing=null;
+        String stats=Feedback.stats && LiveView.remote(mc) && LiveView.fresh()?LiveView.stats():"";
         if(LiveView.watching!=null){
-            int bw=mc.textRenderer.getWidth(name(mc,LiveView.watching))+92;
-            badge=HudLayout.locate(HudLayout.Part.WATCH,w,h,bw,20,occupied);
+            int bw=Math.max(mc.textRenderer.getWidth(name(mc,LiveView.watching))+92,mc.textRenderer.getWidth(stats)+14);
+            badge=HudLayout.locate(HudLayout.Part.WATCH,w,h,bw,stats.isEmpty()?20:33,occupied);
+            if(badge==null && !stats.isEmpty()){
+                stats="";badge=HudLayout.locate(HudLayout.Part.WATCH,w,h,bw,20,occupied);
+            }
             if(badge!=null)occupied.add(badge);
         }
         if(LiveView.casting){
@@ -286,63 +323,24 @@ public final class BlickClient implements ClientModInitializer {
         }
         AllyAlerts.draw(ctx,mc,w,h,occupied);
         Party.draw(ctx,mc,w,h,occupied);
-        // Leave space above the hotbar for chat, action-bar warnings and subtitles.
-        occupied.add(new HudBox(0,h-76,w,h));
-        var pending=Party.incoming(mc);
-        for(int i=pings.size()-1;i>=0 && (Lens.swapped || !LiveView.transitioning());i--) {
-            Ping p=pings.get(i);
-            Vec3d d=Vec3d.ofCenter(p.pos()).subtract(eye);
-            double depth=d.dotProduct(f), x=d.dotProduct(right), y=-d.dotProduct(up);
-            double viewHeight=remote?Math.min(h,w/LiveView.remoteAspect):h;
-            double fov=remote?LiveView.remoteFov:mc.options.getFov().getValue();
-            double focal=viewHeight*.5*(remote?Lens.zoom(true):1)/Math.tan(Math.toRadians(fov*.5));
-            double dx=x*focal/Math.max(.01,depth), dy=y*focal/Math.max(.01,depth);
-            double limitX=Math.max(12,w*.5-45), limitY=Math.max(12,h*.5-31);
-            boolean edge=depth<=0 || Math.abs(dx)>limitX || Math.abs(dy)>limitY;
-            if(edge) {
-                if(depth<=0 && Math.abs(x)+Math.abs(y)<.05*d.length()) {dx=0;dy=1;}
-                double k=Math.max(Math.abs(dx)/limitX,Math.abs(dy)/limitY);
-                if(k>0){dx/=k;dy/=k;}
-            }
-            int sx=(int)(w*.5+dx), sy=(int)(h*.5+dy);
-            String arrow=edge?(Math.abs(dx/limitX)>Math.abs(dy/limitY)?(dx>0?"→ ":"← "):(dy>0?"↓ ":"↑ ")):"◆ ";
-            int height=p.pos().getY()-MathHelper.floor(eye.y);
-            String label=(edge?arrow:"")+p.label(mc)+" "+Math.round(d.length())+"m";
-            label+=Party.receipt(mc,p);
-            if(p==pending)label+="  ["+reply.getBoundKeyLocalizedText().getString()+"] 回应";
-            label=mc.textRenderer.trimToWidth(label,w-46);
-            int half=mc.textRenderer.getWidth(label)/2+3;
-            sx=MathHelper.clamp(sx,half+19,w-half-5);
-            if(LiveView.insetActive() && inset.contains(MathHelper.clamp(inset.x()+inset.w()/2,sx-half-15,sx+half),sy)){
-                int bottom=inset.y()+inset.h()+25;
-                sy=bottom<h-25?bottom:inset.y()-25;
-            }
-            int pulseX=(int)(w*.5+dx),pulseY=(int)(h*.5+dy);
-            if((!LiveView.insetActive() || !inset.contains(pulseX,pulseY)) && (mini==null || !mini.inside(pulseX,pulseY)))
-                TacticalUi.pulse(ctx,p,pulseX,pulseY,edge?18:30);
-            sy=place(occupied,sx,Math.min(sy,h-91),half,Math.abs(height)>3,h);
-            if(sy<0)continue;
-            int color=0xff000000|Wire.COLORS[p.type];
-            ctx.fill(sx-half-15,sy-4,sx+half,sy+12,TacticalUi.alpha(TacticalUi.PANEL,238));
-            TacticalUi.glyph(ctx,p.type,sx-half-7,sy+4,1,color);
-            int length=Math.round((2*half+15)*MathHelper.clamp((p.expires-Util.getMeasuringTimeMs())/(float)p.lifetime(),0,1));
-            ctx.fill(sx-half-15,sy+11,sx-half-15+length,sy+12,color);
-            ctx.drawCenteredTextWithShadow(mc.textRenderer,label,sx,sy,0xff000000|Wire.COLORS[p.type]);
-            if(Math.abs(height)>3) ctx.drawCenteredTextWithShadow(mc.textRenderer,(height>0?"↑":"↓")+Math.abs(height),sx,sy+11,0xffeeeeee);
-        }
+        SignalHud.draw(ctx,mc,w,h,remote,eye,occupied);
         if(badge!=null) {
             String player=name(mc,LiveView.watching);
             String status=remote?Math.round(mc.player.getPos().distanceTo(eye))+"m":"跟随";
             if(LiveView.remote(mc) && !remote)status="连接中";
-            if(Lens.swapped)status=LiveView.fresh()?"小窗":"连接中";
+            if(Lens.swapped)status=LiveView.fresh()?(pinned(LiveView.watching)?"已固定":"小窗"):"连接中";
+            else if(remote && RemoteOrbit.active())status="环绕 "+RemoteOrbit.distance();
             else if(LiveView.near(mc)!=null && Lens.orbit)status="环绕";
             if(Lens.visible())status=Lens.value(LiveView.remote(mc));
             if(LiveView.transitioning())status="切换中";
             int split=31+mc.textRenderer.getWidth(player);
             ctx.getMatrices().push();
             ctx.getMatrices().translate(badge.left()-7,badge.top()-7,0);
-            ctx.fill(7,7,split+mc.textRenderer.getWidth(status)+17,27,TacticalUi.alpha(TacticalUi.PANEL,239));
-            ctx.fill(7,7,9,27,TacticalUi.ACCENT);
+            int end=Math.max(split+mc.textRenderer.getWidth(status)+17,mc.textRenderer.getWidth(stats)+19);
+            int bottom=stats.isEmpty()?27:40;
+            ctx.fill(7,7,end,bottom,TacticalUi.alpha(TacticalUi.PANEL,239));
+            ctx.fill(7,7,9,bottom,TacticalUi.ACCENT);
+            if(!stats.isEmpty())ctx.drawTextWithShadow(mc.textRenderer,stats,13,28,TacticalUi.MUTED);
             TacticalUi.face(ctx,LiveView.watching,13,11,12);
             ctx.drawTextWithShadow(mc.textRenderer,player,30,13,TacticalUi.WHITE);
             ctx.fill(split+3,12,split+4,22,TacticalUi.LINE);
@@ -353,7 +351,9 @@ public final class BlickClient implements ClientModInitializer {
             int x=sharing.left(),y=sharing.top();
             ctx.fill(x,y,x+93,y+20,TacticalUi.alpha(TacticalUi.PANEL,231));
             ctx.fill(x+6,y+8,x+10,y+12,TacticalUi.ACCENT);
-            ctx.drawTextWithShadow(mc.textRenderer,"正在分享游戏视角",x+15,y+6,TacticalUi.ACCENT);
+            var viewer=OrbitPass.currentViewer();
+            String status=viewer==null?"正在分享游戏视角":"环绕 · "+name(mc,viewer);
+            ctx.drawTextWithShadow(mc.textRenderer,mc.textRenderer.trimToWidth(status,76),x+15,y+6,TacticalUi.ACCENT);
         }
     }
 }

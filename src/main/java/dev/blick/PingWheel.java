@@ -10,12 +10,12 @@ final class PingWheel extends Screen {
     private final BlockPos pos;
     private final boolean releaseToSend;
     private final WheelMotion motion=new WheelMotion();
-    private int page, hover=-1;
+    private int page;
     PingWheel(BlockPos pos,boolean release) { super(Text.literal("信号轮盘")); this.pos=pos; releaseToSend=release; }
     @Override public boolean shouldPause(){return false;}
     @Override public void render(DrawContext c,int mx,int my,float dt) {
         c.fill(0,0,width,height,alpha(PANEL,98));
-        hover=draw(motion,c,textRenderer,width,height,width/2,height/2,mx,my,page,releaseToSend);
+        draw(motion,c,textRenderer,width,height,width/2,height/2,mx,my,page,releaseToSend?"松键发送":"点击发送");
     }
     static int radius(int width,int height) {
         return Math.min(98,Math.min(width/2-8,height/2-27));
@@ -26,13 +26,12 @@ final class PingWheel extends Screen {
     static int centerY(int height,int radius,int y) {
         return Math.max(radius+4,Math.min(height-radius-27,y));
     }
-    static int draw(WheelMotion motion,DrawContext c, net.minecraft.client.font.TextRenderer textRenderer,int width,int height,
-                    int cx,int cy,int mx,int my,int page,boolean releaseToSend) {
+    static void draw(WheelMotion motion,DrawContext c, net.minecraft.client.font.TextRenderer textRenderer,int width,int height,
+                    int cx,int cy,int mx,int my,int page,String action) {
         int radius=radius(width,height);
         int count=page==0?8:5, start=page==0?0:8;
-        double angle=Math.atan2(my-cy,mx-cx)+Math.PI/2;
         double sector=2*Math.PI/count;
-        int hover=Math.hypot(mx-cx,my-cy)<14?-1:Math.floorMod((int)Math.round(angle/sector),count)+start;
+        int hover=signal(WheelMotion.sectorAt(mx-cx,my-cy,count,14),page);
         cx=centerX(width,radius,cx);
         cy=centerY(height,radius,cy);
         int inner=Math.max(27,radius/3);
@@ -56,11 +55,15 @@ final class PingWheel extends Screen {
         }
         for(int i=0;i<2;i++)c.fill(cx-6+i*7,cy+17,cx-1+i*7,cy+19,page==i?accent:LINE);
         motion.end(c);
-        WheelMotion.hint(c,cx,cy+radius+6,width,(page+1)+" / 2    滚轮换页    "+(releaseToSend?"松键发送":"点击发送")+"    回中取消",accent);
-        return hover;
+        WheelMotion.hint(c,cx,cy+radius+6,width,(page+1)+" / 2    滚轮换页    "+action+"    回中取消",accent);
     }
-    private void finish(){if(hover>=0){BlickClient.kind=hover; BlickClient.send(client,pos,hover);} close();}
-    @Override public boolean mouseScrolled(double x,double y,double n){page=1-page;hover=-1;return true;}
+    static int signal(int sector,int page){return sector<0?-1:sector+(page==0?0:8);}
+    private void finish(){
+        int chosen=signal(WheelMotion.pointerSector(client,width/2,height/2,page==0?8:5,14),page);
+        if(chosen>=0){BlickClient.kind=chosen;BlickClient.send(client,pos,chosen);}
+        close();
+    }
+    @Override public boolean mouseScrolled(double x,double y,double n){page=1-page;return true;}
     @Override public boolean keyReleased(int key,int scan,int mods) {
         if(releaseToSend && BlickClient.signal.matchesKey(key,scan)){finish();return true;}
         return super.keyReleased(key,scan,mods);

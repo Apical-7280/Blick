@@ -30,10 +30,14 @@ final class OrbitEditor extends Screen {
         return true;
     }
     @Override public boolean mouseClicked(double x,double y,int button){
+        if(Party.click(client,x,y,button))return true;
         if(button==1)Lens.restore();
         return true;
     }
-    @Override public boolean mouseScrolled(double x,double y,double amount){Lens.adjust(false,amount);return true;}
+    @Override public boolean mouseScrolled(double x,double y,double amount){
+        if(!Party.scroll(client,x,y,amount))Lens.adjust(false,amount);
+        return true;
+    }
     @Override public boolean keyPressed(int key,int scan,int mods){
         if(key==GLFW.GLFW_KEY_ESCAPE){
             Lens.orbit=priorOrbit;Lens.yaw=priorYaw;Lens.pitch=priorPitch;

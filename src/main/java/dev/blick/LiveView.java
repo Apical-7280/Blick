@@ -35,7 +35,22 @@ public final class LiveView {
     static long received;
     static double panX, panZ;
     private static final ArrayDeque<Long> requests = new ArrayDeque<>();
+    private record Display(long at,long latency){}
+    private static final ArrayDeque<Display> displayed=new ArrayDeque<>();
+    static String stats(){
+        long now=Util.getMeasuringTimeMs(),sum=0;
+        while(!displayed.isEmpty() && now-displayed.getFirst().at>=1000)displayed.removeFirst();
+        if(displayed.isEmpty())return "";
+        for(var frame:displayed)sum+=frame.latency;
+        return displayed.size()+" fps  "+sum/displayed.size()+" ms";
+    }
     private static long captureRequest, generation;
+    private static boolean orbitFeed;
+    private static OrbitPose capturePose;
+    private static FrameAxes bodyAxes;
+    static FrameAxes localAxes,remoteAxes;
+    private static UUID captureViewer;
+    private static long captureAt,orbitStarted;
     private static boolean encoding;
     private static final ByteBuffer pixels = BufferUtils.createByteBuffer(Wire.WIDTH * Wire.HEIGHT * 3);
     private static final BufferedImage image = new BufferedImage(Wire.WIDTH,Wire.HEIGHT,BufferedImage.TYPE_3BYTE_BGR);
@@ -52,38 +67,74 @@ public final class LiveView {
     }
 
     static void register() {
+        net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents.START.register(context->{
+            if(context.camera()==MinecraftClient.getInstance().gameRenderer.getCamera()){
+                boolean capturing=captureRequest!=0 && capturePose==null;
+                localAxes=capturing || !BlickClient.pings.isEmpty()
+                        ?FrameAxes.from(context.projectionMatrix(),context.matrixStack().peek().getPositionMatrix()):null;
+                if(capturing)bodyAxes=localAxes;
+            }
+        });
         ClientPlayNetworking.registerGlobalReceiver(Wire.CAST,(mc,h,b,r)->{
             boolean on=b.readBoolean();
-            mc.execute(()->{ casting=on; captureRequest=0; });
+            mc.execute(()->{if(mc.getNetworkHandler()==h){casting=on;captureRequest=0;capturePose=null;captureViewer=null;}});
         });
         ClientPlayNetworking.registerGlobalReceiver(Wire.CAPTURE,(mc,h,b,r)->{
             long request=b.readLong();
-            mc.execute(()->{ if(casting) captureRequest=request; });
+            mc.execute(()->{if(casting && mc.getNetworkHandler()==h)queueCapture(request,null,null);});
+        });
+        ClientPlayNetworking.registerGlobalReceiver(Wire.ORBIT_CAPTURE,(mc,h,b,r)->{
+            if(b.readableBytes()!=24+OrbitPose.BYTES)return;
+            long request=b.readLong();
+            UUID viewer=b.readUuid();
+            var pose=OrbitPose.read(b);
+            if(pose!=null)mc.execute(()->{
+                if(casting && mc.getNetworkHandler()==h)queueCapture(request,viewer,pose);
+            });
+        });
+        ClientPlayNetworking.registerGlobalReceiver(Wire.ORBIT_DECLINE,(mc,h,b,r)->{
+            if(b.readableBytes()!=25)return;
+            UUID source=b.readUuid();
+            long token=b.readLong();
+            int reason=b.readUnsignedByte();
+            mc.execute(()->{
+                if(mc.getNetworkHandler()==h && orbitFeed && source.equals(subscription) && requests.contains(token))
+                    RemoteOrbit.decline(mc,reason);
+            });
         });
         ClientPlayNetworking.registerGlobalReceiver(Wire.STOP,(mc,h,b,r)->mc.execute(()->{
-            if (mc.player != null) {
-                if (preview!=null) preview(mc,null); else watch(mc,null);
+            if (mc.player != null && mc.getNetworkHandler()==h) {
+                if(preview!=null)preview(mc,null);
+                else {BlickClient.stopPin(watching);watch(mc,null);}
             }
             BlickClient.hint(mc,"观察已结束");
         }));
-        ClientPlayNetworking.registerGlobalReceiver(Wire.FRAME,(mc,h,b,r)->{
+        for(boolean projected:new boolean[]{false,true})ClientPlayNetworking.registerGlobalReceiver(
+                projected?Wire.VIEW_FRAME:Wire.FRAME,(mc,h,b,r)->{
+            if(b.readableBytes()<24+(projected?FrameAxes.BYTES:0))return;
             UUID source=b.readUuid();
             long token=b.readLong();
+            FrameAxes axes=projected?FrameAxes.read(b):null;
             VideoFrame frame=VideoFrame.read(b);
-            if(frame!=null) mc.execute(()->receive(mc,source,token,frame));
+            if(frame!=null)mc.execute(()->{if(mc.getNetworkHandler()==h)receive(mc,source,token,frame,axes);});
         });
     }
 
     static void tick(MinecraftClient mc) {
+        OrbitPass.offer();
         syncSubscription(mc);
         if (subscription==null) return;
         long now=Util.getMeasuringTimeMs();
+        if(orbitFeed && now-Math.max(received,orbitStarted)>2500){
+            RemoteOrbit.decline(mc,Wire.ORBIT_UNSUPPORTED);return;
+        }
         while (!requests.isEmpty() && now-requests.getFirst() > Wire.MAX_AGE_MS) requests.removeFirst();
         if (requests.size()>=7 || (!requests.isEmpty() && now<=requests.getLast())) return;
         requests.addLast(now);
         var out=PacketByteBufs.create();
         out.writeLong(now);
-        ClientPlayNetworking.send(Wire.DEMAND,out);
+        if(orbitFeed)RemoteOrbit.pose().write(out);
+        ClientPlayNetworking.send(orbitFeed?Wire.ORBIT_DEMAND:Wire.DEMAND,out);
     }
     private static NativeImageBackedTexture texture;
     private static final Identifier A=new Identifier("blick","live/frame");
@@ -99,7 +150,7 @@ public final class LiveView {
     private static void beginSwitch(){
         releaseOutgoing();
         outgoing=feed;
-        outgoingAspect=remoteAspect;outgoingZoom=Lens.zoom(true);
+        outgoingAspect=remoteAspect;outgoingZoom=displayZoom;
         switchAt=Util.getMeasuringTimeMs();
         firstFrameAt=0;
         feed=feed==A?B:A;
@@ -108,6 +159,7 @@ public final class LiveView {
     }
     static boolean transitioning(){return outgoing!=null;}
     public static boolean reducedMotion(){return Feedback.reducedMotion;}
+    public static float motionRate(){return Feedback.motionRate();}
 
     static void prune(MinecraftClient mc){
         if(selected!=null && !Party.allowed(mc,selected))selected=null;
@@ -123,6 +175,7 @@ public final class LiveView {
         if(target==null || watching==null)Lens.reset();
         else {
             Lens.orbit=false;
+            RemoteOrbit.reset();
             if(target.equals(mc.player.getUuid()))Lens.swapped=false;
         }
         watching = target;
@@ -133,17 +186,25 @@ public final class LiveView {
     static void syncSubscription(MinecraftClient mc) {
         UUID target = preview!=null ? preview : remote(mc) ? watching : null;
         if (target != null && !ClientPlayNetworking.canSend(Wire.DEMAND)) {
-            BlickClient.hint(mc,"远程观察需要服务器安装 Blick 0.8");
+            BlickClient.hint(mc,"远程观察需要服务器安装 Blick 0.9");
             watching = preview = target = null;
+            Lens.reset();
         }
         LocalView.perspective(mc, remote(mc));
-        if (!java.util.Objects.equals(subscription, target)) {
+        if(target==null || preview!=null)RemoteOrbit.reset();
+        boolean nextOrbit=target!=null && RemoteOrbit.active();
+        boolean changed=!java.util.Objects.equals(subscription,target);
+        if(changed || nextOrbit!=orbitFeed){
             requests.clear();
+            displayed.clear();
             generation++;
             if(target!=null && subscription!=null && preview==null && LocalView.active()
                     && fresh() && !Feedback.reducedMotion)beginSwitch();
             else if (target!=null || !LocalView.active()) clearFrame();
             else releaseOutgoing();
+            orbitFeed=nextOrbit;
+            if(nextOrbit)orbitStarted=Util.getMeasuringTimeMs();
+            if(!changed)return;
             subscription = target;
             if (!ClientPlayNetworking.canSend(Wire.WATCH)) return;
             var buf = PacketByteBufs.create();
@@ -159,17 +220,18 @@ public final class LiveView {
         syncSubscription(mc);
     }
 
-    static void drawPreview(DrawContext ctx, int x,int y,int width,int height) {
+    static PicturePointer drawPreview(DrawContext ctx,int x,int y,int width,int height,int mx,int my,boolean choosing){
         ctx.fill(x,y,x+width,y+height,0xff0c171e);
-        if (preview==null || !fresh()) return;
-        int fw=Math.min(width,Math.round(height*remoteAspect));
-        int fh=Math.min(height,Math.round(width/remoteAspect));
-        ctx.drawTexture(feed,x+(width-fw)/2,y+(height-fh)/2,fw,fh,0,0,Wire.WIDTH,Wire.HEIGHT,Wire.WIDTH,Wire.HEIGHT);
-        ctx.drawCenteredTextWithShadow(MinecraftClient.getInstance().textRenderer,"◇",x+width/2,y+height/2-4,0xffffc861);
+        if(preview==null || !fresh())return null;
+        var image=PicturePointer.fit(x,y,width,height,remoteAspect,1);
+        ctx.drawTexture(feed,image.left(),image.top(),image.w(),image.h(),0,0,Wire.WIDTH,Wire.HEIGHT,Wire.WIDTH,Wire.HEIGHT);
+        if(!choosing && image.inside(mx,my))image.render(ctx,mx,my);
+        else ctx.drawCenteredTextWithShadow(MinecraftClient.getInstance().textRenderer,"◇",x+width/2,y+height/2-4,0xffffc861);
+        return image;
     }
 
     public static net.minecraft.entity.player.PlayerEntity near(MinecraftClient mc) {
-        if (watching == null || Lens.swapped || casting || mc.world == null || mc.player == null) return null;
+        if (watching == null || Lens.swapped || BlickClient.pinned(watching) || casting || mc.world == null || mc.player == null) return null;
         var target = mc.world.getPlayerByUuid(watching);
         return target != null && target.squaredDistanceTo(mc.player) < 48 * 48 ? target : null;
     }
@@ -201,15 +263,35 @@ public final class LiveView {
         return hit.getPos().lerp(eye,.08);
     }
 
-    // Only the 3-D game framebuffer is sampled. HUD, chat, menus and desktop are outside this pass.
-    public static void capture() {
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (!casting || captureRequest==0 || encoding || mc.world==null || mc.player==null || mc.currentScreen!=null) return;
+    private static void queueCapture(long seq,UUID viewer,OrbitPose pose){
+        bodyAxes=null;
+        captureRequest=seq;capturePose=pose;captureViewer=viewer;captureAt=Util.getMeasuringTimeMs();
+    }
+    private static boolean canCapture(MinecraftClient mc){
+        return casting && captureRequest!=0 && !encoding && mc.world!=null && mc.player!=null
+                && mc.currentScreen==null && mc.getOverlay()==null && Feedback.sharing!=Wire.PRIVATE
+                && Util.getMeasuringTimeMs()-captureAt<Wire.MAX_AGE_MS;
+    }
+    public static void captureOrbit(float delta,long time){
+        if(capturePose==null || captureRequest==0)return;
+        var mc=MinecraftClient.getInstance();
+        if(!canCapture(mc))return;
         long seq=captureRequest;
         captureRequest=0;
+        OrbitPass.render(mc,seq,captureViewer,capturePose,delta,time);
+    }
+    // Only the 3-D game framebuffer is sampled. HUD, chat, menus and desktop are outside this pass.
+    public static void capture() {
+        if(capturePose!=null || captureRequest==0)return;
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if(!canCapture(mc))return;
+        long seq=captureRequest;
+        captureRequest=0;
+        encode(mc,seq,mc.getFramebuffer(),mc.gameRenderer.getCamera(),mc.options.getFov().getValue(),bodyAxes);
+    }
+    static void encode(MinecraftClient mc,long seq,net.minecraft.client.gl.Framebuffer main,Camera camera,float fov,FrameAxes axes){
         int read = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int draw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-        var main = mc.getFramebuffer();
         try {
             if (small == null) small = new SimpleFramebuffer(Wire.WIDTH, Wire.HEIGHT, false, MinecraftClient.IS_SYSTEM_MAC);
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, main.fbo);
@@ -224,11 +306,12 @@ public final class LiveView {
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, draw);
             com.mojang.blaze3d.systems.RenderSystem.viewport(0, 0, main.viewportWidth, main.viewportHeight);
         }
-        Camera camera = mc.gameRenderer.getCamera();
-        BlockPos hit = BlickClient.aim(mc, camera);
+        // The gold reticle and the mouse must agree even during view bob and FOV changes.
+        BlockPos hit = BlickClient.aim(mc,camera,axes);
         Vec3d eye=camera.getPos();
-        float yaw=camera.getYaw(), pitch=camera.getPitch(), fov=mc.options.getFov().getValue();
+        float yaw=camera.getYaw(), pitch=camera.getPitch();
         float aspect=(float)main.viewportWidth/main.viewportHeight;
+        float actualFov=axes==null?fov:(float)Math.toDegrees(2*Math.atan(axes.up().length()));
         var connection=mc.getNetworkHandler();
         encoding=true;
         encoder.execute(()->{
@@ -245,14 +328,16 @@ public final class LiveView {
                     if (bytes==null || !casting || mc.getNetworkHandler()!=connection) return;
                     var buf=PacketByteBufs.create();
                     buf.writeLong(seq);
-                    new VideoFrame(hit,eye,yaw,pitch,fov,aspect,bytes).write(buf);
-                    ClientPlayNetworking.send(Wire.FRAME,buf);
+                    boolean projected=axes!=null && ClientPlayNetworking.canSend(Wire.VIEW_FRAME);
+                    if(projected)axes.write(buf);
+                    new VideoFrame(hit,eye,yaw,pitch,actualFov,aspect,bytes).write(buf);
+                    ClientPlayNetworking.send(projected?Wire.VIEW_FRAME:Wire.FRAME,buf);
                 });
             }
         });
     }
 
-    private static void receive(MinecraftClient mc,UUID source,long token,VideoFrame frame) {
+    private static void receive(MinecraftClient mc,UUID source,long token,VideoFrame frame,FrameAxes axes) {
         if (!source.equals(subscription) || !requests.contains(token)) return;
         while(!requests.isEmpty() && requests.getFirst()<=token) requests.removeFirst();
         if (Util.getMeasuringTimeMs()-token>Wire.MAX_AGE_MS) return;
@@ -262,7 +347,7 @@ public final class LiveView {
                 int[] rgb=Jpeg.decode(frame.jpeg());
                 if(rgb!=null) mc.execute(()->{
                     if(session==generation && token>received && Util.getMeasuringTimeMs()-token<=Wire.MAX_AGE_MS)
-                        upload(frame,token,rgb);
+                        upload(frame,token,rgb,axes);
                 });
             } catch(IOException | RuntimeException ignored) {
                 // Corrupt or unsupported pictures must not replace the last usable frame.
@@ -270,7 +355,7 @@ public final class LiveView {
         });
     }
 
-    private static void upload(VideoFrame frame,long token,int[] rgb) {
+    private static void upload(VideoFrame frame,long token,int[] rgb,FrameAxes axes) {
         if (texture==null) {
             firstFrameAt=Util.getMeasuringTimeMs();
             texture=new NativeImageBackedTexture(Wire.WIDTH,Wire.HEIGHT,false);
@@ -280,6 +365,10 @@ public final class LiveView {
         for(int y=0;y<Wire.HEIGHT;y++) for(int x=0;x<Wire.WIDTH;x++)
             dest.setColor(x,y,rgb[y*Wire.WIDTH+x]);
         texture.upload();
+        long at=Util.getMeasuringTimeMs();
+        displayed.addLast(new Display(at,at-token));
+        while(displayed.size()>40)displayed.removeFirst();
+        remoteAxes=axes;
         remoteHit=frame.hit(); remoteEye=frame.eye(); remoteYaw=frame.yaw(); remotePitch=frame.pitch();
         remoteFov=frame.fov(); remoteAspect=frame.aspect(); received=token;
     }
@@ -297,17 +386,17 @@ public final class LiveView {
         var box=InsetEditor.bounds(w,h);
         return box.x()+box.w()>w-163 && box.y()<100 ? box.y()+box.h()+22 : 0;
     }
-    public static boolean hideBodyCrosshair(){return LocalView.active() && !Lens.swapped;}
+    public static boolean hideBodyCrosshair(){return LocalView.moving() || LocalView.active() && !Lens.swapped;}
     public static boolean insetActive() { return LocalView.active(); }
 
     static void releaseIfIdle(){if(subscription==null)clearFrame();}
     // Crop about the optical center so the reticle and the server-validated hit stay aligned.
     private static void picture(DrawContext ctx,Identifier source,int w,int h,float aspect,float zoom){
-        int fw=Math.min(w,Math.round(h*aspect)),fh=Math.min(h,Math.round(w/aspect));
-        int sw=2*Math.round(Wire.WIDTH/(2*zoom)),sh=2*Math.round(Wire.HEIGHT/(2*zoom));
-        ctx.drawTexture(source,(w-fw)/2,(h-fh)/2,fw,fh,(Wire.WIDTH-sw)/2f,(Wire.HEIGHT-sh)/2f,
-                sw,sh,Wire.WIDTH,Wire.HEIGHT);
+        var a=PicturePointer.fit(0,0,w,h,aspect,zoom);
+        ctx.drawTexture(source,a.left(),a.top(),a.w(),a.h(),(Wire.WIDTH-a.sw())/2f,(Wire.HEIGHT-a.sh())/2f,
+                a.sw(),a.sh(),Wire.WIDTH,Wire.HEIGHT);
     }
+    private static float displayZoom=1;
     static void drawFeed(DrawContext ctx,MinecraftClient mc,int w,int h) {
         long now=Util.getMeasuringTimeMs();
         if(outgoing!=null && now-switchAt>=650)releaseOutgoing();
@@ -316,9 +405,10 @@ public final class LiveView {
             if(outgoing!=null)drawOutgoing(ctx,w,h,1-.55f*(now-switchAt)/650f);
             ctx.drawCenteredTextWithShadow(mc.textRenderer,w<230?"连接中…":"等待对方游戏画面…",w/2,h/2-5,0xffbbdbd6);
         } else {
-            float t=outgoing==null || Feedback.reducedMotion?1:MathHelper.clamp((now-firstFrameAt)/230f,0,1);
+            float t=outgoing==null || Feedback.reducedMotion?1:MathHelper.clamp((now-firstFrameAt)*Feedback.motionRate()/230f,0,1);
             ctx.fill(0,0,w,h,0xff101618);
-            picture(ctx,feed,w,h,remoteAspect,Lens.zoom(true)*(1+.075f*(1-t)*(1-t)));
+            displayZoom=Lens.zoom(true)*(1+.075f*(1-t)*(1-t));
+            picture(ctx,feed,w,h,remoteAspect,displayZoom);
             if(outgoing!=null) {
                 if(t<1){
                     drawOutgoing(ctx,w,h,1-t*t*(3-2*t));
@@ -326,6 +416,7 @@ public final class LiveView {
                 }
                 releaseOutgoing();
             }
+            if(mc.currentScreen instanceof InsetEditor || Lens.swapped)return;
             int cx=w/2,cy=h/2;
             for(int i=-5;i<=5;i++) {
                 int y=5-Math.abs(i);
@@ -346,13 +437,15 @@ public final class LiveView {
         }
     }
     static void clearFrame() {
+        displayed.clear();
         releaseOutgoing();
-        remoteHit = null; remoteEye = null; received = 0;
+        remoteHit = null; remoteEye = null; remoteAxes=null; received = 0;
         if (texture != null) {
             MinecraftClient.getInstance().getTextureManager().destroyTexture(feed); texture = null;
         }
     }
     static void reset() {
+        OrbitPass.reset();orbitFeed=false;capturePose=null;captureViewer=null;
         generation++; requests.clear(); captureRequest=0; Lens.reset(); LocalView.reset();
         clearFrame(); selected = watching = subscription = preview = null; casting = false; panX = panZ = 0;
         if (small != null) { small.delete(); small = null; }

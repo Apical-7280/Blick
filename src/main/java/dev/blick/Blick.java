@@ -8,9 +8,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
-import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
-import net.minecraft.world.RaycastContext;
 import java.util.*;
 
 public final class Blick implements ModInitializer {
@@ -69,8 +67,11 @@ public final class Blick implements ModInitializer {
         });
         VideoRelay.register(watching);
         ServerPlayNetworking.registerGlobalReceiver(Wire.WATCH, (server, player, handler, buf, reply) -> {
+            if(buf.readableBytes()!=16)return;
             UUID target = buf.readUuid();
             server.execute(() -> {
+                if(server.getPlayerManager().getPlayer(player.getUuid())!=player)return;
+                VideoRelay.cancelViewer(player.getUuid());
                 if (player.getUuid().equals(target)) watching.remove(player.getUuid());
                 else {
                     var other = server.getPlayerManager().getPlayer(target);
@@ -84,17 +85,10 @@ public final class Blick implements ModInitializer {
             });
         });
         ServerPlayNetworking.registerGlobalReceiver(Wire.SIGNAL, (server, player, handler, buf, reply) -> {
-            int type = buf.readUnsignedByte();
-            BlockPos pos = buf.readBlockPos();
-            server.execute(() -> {
-                if (type >= Wire.NAMES.length || !ready(lastSignal, player, 6)) return;
-                var world = player.getServerWorld();
-                if (!world.isChunkLoaded(pos) || world.getPlayers().stream().noneMatch(p -> PartyRelay.together(player,p) && sees(p, pos))) {
-                    player.sendMessage(Text.literal("此处已离开共享视野"), true);
-                    return;
-                }
-                PartyRelay.signal(player,type,pos,null);
-            });
+            if(buf.readableBytes()!=9)return;
+            int type=buf.readUnsignedByte();
+            BlockPos pos=buf.readBlockPos();
+            server.execute(()->signal(player,pos,type));
         });
         ServerPlayNetworking.registerGlobalReceiver(Wire.EMOTE, (server, player, handler, buf, reply) -> {
             if (!Wire.validEmote(buf.readableBytes())) return;
@@ -125,6 +119,7 @@ public final class Blick implements ModInitializer {
                 var target = server.getPlayerManager().getPlayer(e.getValue());
                 if (watcher != null && target != null && PartyRelay.together(watcher,target)
                         && watcher.isAlive() && target.isAlive()) return false;
+                VideoRelay.cancelViewer(e.getKey());
                 if (watcher != null) ServerPlayNetworking.send(watcher, Wire.STOP, PacketByteBufs.empty());
                 return true;
             });
@@ -139,6 +134,7 @@ public final class Blick implements ModInitializer {
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             UUID id = handler.player.getUuid();
             watching.remove(id); broadcasters.remove(id); mapReaders.remove(id);
+            VideoRelay.forget(id);
             PartyRelay.forget(id);
             lastSignal.remove(id); lastEmote.remove(id);
         });
@@ -146,6 +142,17 @@ public final class Blick implements ModInitializer {
             watching.clear(); broadcasters.clear(); mapReaders.clear(); nextMapTick=0;
             PartyRelay.clear(); HealthRelay.clear(); VideoRelay.clear(); lastSignal.clear(); lastEmote.clear();
         });
+    }
+
+    static void signal(ServerPlayerEntity player,BlockPos pos,int type){
+        if(player.getServer().getPlayerManager().getPlayer(player.getUuid())!=player
+                || type<0 || type>=Wire.NAMES.length || !ready(lastSignal,player,6))return;
+        var world=player.getServerWorld();
+        if(!world.isChunkLoaded(pos) || world.getPlayers().stream().noneMatch(p->PartyRelay.together(player,p) && sees(p,pos))){
+            player.sendMessage(Text.literal("此处已离开共享视野"),true);
+            return;
+        }
+        PartyRelay.signal(player,type,pos,null);
     }
 
     private static void stop(ServerPlayerEntity player) {
@@ -180,25 +187,21 @@ public final class Blick implements ModInitializer {
     static boolean sees(ServerPlayerEntity p, BlockPos pos) {
         Vec3d center = Vec3d.ofCenter(pos);
         if (p.getEyePos().squaredDistanceTo(center) > Wire.SIGHT * Wire.SIGHT) return false;
-        if (p.getWorld().getBlockState(pos).isAir()) return false;
+        var sight=new SightView(p.getServerWorld(),p.getBlockPos());
+        if (!sight.available(pos) || sight.getBlockState(pos).isAir()) return false;
         for (Direction side : Direction.values()) {
-            Vec3d face = center.add(side.getOffsetX() * .49, side.getOffsetY() * .49, side.getOffsetZ() * .49);
-            var hit = p.getWorld().raycast(new RaycastContext(p.getEyePos(), face, RaycastContext.ShapeType.OUTLINE,
-                    RaycastContext.FluidHandling.ANY, p));
-            if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos)) return true;
+            Vec3d face = side==Direction.UP?sight.surface(pos)
+                    :center.add(side.getOffsetX() * .49, side.getOffsetY() * .49, side.getOffsetZ() * .49);
+            if(pos.equals(sight.trace(p,p.getEyePos(),face)))return true;
         }
         return false;
     }
 
     private record Tile(BlockPos pos, int color) {}
-    private static void sample(ServerPlayerEntity source, Vec3d eye, Vec3d end, Map<BlockPos,Tile> tiles) {
-        var world=source.getServerWorld();
-        var hit=world.raycast(new RaycastContext(eye,end,RaycastContext.ShapeType.OUTLINE,
-                RaycastContext.FluidHandling.ANY,source));
-        if(hit.getType()!=HitResult.Type.BLOCK) return;
-        BlockPos pos=hit.getBlockPos();
-        if(tiles.containsKey(pos)) return;
-        int color=world.getBlockState(pos).getMapColor(world,pos).color;
+    private static void sample(SightView sight,ServerPlayerEntity source,Vec3d eye,Vec3d end,Map<BlockPos,Tile> tiles) {
+        BlockPos pos=sight.trace(source,eye,end);
+        if(pos==null || tiles.containsKey(pos))return;
+        int color=sight.getBlockState(pos).getMapColor(sight,pos).color;
         tiles.put(pos,new Tile(pos,color==0 ? 0x87949c : color));
     }
 
@@ -208,20 +211,21 @@ public final class Blick implements ModInitializer {
         for (var source : world.getPlayers()) {
             if(readers.stream().noneMatch(r->PartyRelay.together(r,source)))continue;
             var tiles = new LinkedHashMap<BlockPos, Tile>();
+            var sight=new SightView(world,source.getBlockPos());
             Vec3d eye = source.getEyePos();
             // Radial samples include overheads, floors and walls at their true Y.
             for (int yaw = 0; yaw < 360; yaw += 6) {
                 for (int pitch : MAP_PITCHES) {
                     Vec3d end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(Wire.SIGHT));
-                    sample(source,eye,end,tiles);
+                    sample(sight,source,eye,end,tiles);
                 }
             }
             // Fill gaps on walkable surfaces without revealing the floor behind a wall.
             BlockPos feet=source.getBlockPos();
             for(int dx=-12;dx<=12;dx++) for(int dz=-12;dz<=12;dz++) {
                 BlockPos floor=feet.add(dx,-1,dz);
-                if(!tiles.containsKey(floor))
-                    sample(source,eye,Vec3d.ofCenter(floor).add(0,.49,0),tiles);
+                if(!tiles.containsKey(floor) && sight.available(floor))
+                    sample(sight,source,eye,sight.surface(floor),tiles);
             }
             for (var reader : readers) {
                 if(!PartyRelay.together(source,reader))continue;

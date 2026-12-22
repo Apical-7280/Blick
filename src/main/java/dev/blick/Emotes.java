@@ -24,6 +24,8 @@ final class Emotes {
     private static final String[] BUILTIN = {"笑脸", "爱心", "惊讶", "眨眼", "难过", "得意"};
     private static List<Path> files = List.of();
     private static int selected;
+    private static List<String> favorites=List.of();
+    private static final Path PRIORITY=DIR.resolveSibling("favorites.txt");
     private record Bubble(Identifier texture,int frames,long expires) {}
     private static final Map<UUID,Bubble> bubbles = new HashMap<>();
     static void reload() {
@@ -42,26 +44,52 @@ final class Emotes {
                 for(int i=0;i<count();i++) if(name(i).equals(choice)) { selected=i; break; }
             }
         } catch(IOException ignored) { /* Fall back to the built-in smile. */ }
+        favorites=List.of();
+        try {
+            if(Files.isRegularFile(PRIORITY) && Files.size(PRIORITY)<=16384){
+                var valid=new HashSet<String>();
+                for(int i=0;i<count();i++)valid.add(name(i));
+                favorites=Files.readAllLines(PRIORITY).stream().filter(valid::contains).distinct().limit(8).toList();
+            }
+        }catch(IOException ignored){}
     }
     static int count() { return BUILTIN.length+files.size(); }
     static int selected() { return selected; }
     static String name(int i) { return i<BUILTIN.length ? BUILTIN[i] : files.get(i-BUILTIN.length).getFileName().toString(); }
-    static void select(int index) throws IOException {
+    static String caption(int i){
+        String s=name(i);
+        return i<BUILTIN.length?s:s.substring(0,s.length()-(animated(s)?9:4));
+    }
+    static List<String> favorites(){return favorites;}
+    static int[] wheelOrder(){
+        var slots=new LinkedHashSet<Integer>();
+        for(String item:favorites)for(int i=0;i<count();i++)if(item.equals(name(i)))slots.add(i);
+        for(int i=0;i<count();i++)slots.add(i);
+        return slots.stream().mapToInt(Integer::intValue).toArray();
+    }
+    static void select(int index,List<String> priority) throws IOException {
+        if(!favorites.equals(priority))Files.write(PRIORITY,priority);
         Files.writeString(DIR.resolveSibling("selected.txt"),name(index));
+        favorites=List.copyOf(priority);
         selected=index;
     }
-    static int importPng(Path src) throws IOException {
-        read(src);
-        if (files.size() >= 64) throw new IOException("表情库已满（64 张）");
+    static int importImage(Path src,GifEmote gif) throws IOException {
         String filename = src.getFileName().toString();
-        if (!filename.toLowerCase(Locale.ROOT).endsWith(".png")) throw new IOException("请选择 PNG 文件");
+        if(gif!=null){
+            filename=filename.substring(0,filename.length()-4)+(gif.frames()>1?".anim.png":".png");
+        }else{
+            if(!filename.toLowerCase(Locale.ROOT).endsWith(".png"))throw new IOException("请选择 PNG 或 GIF");
+            read(src);
+        }
         Path dest = DIR.resolve(filename);
+        if(files.size()>=64 && !files.contains(src))throw new IOException("表情库已满（64 张）");
         String ext=animated(filename)?".anim.png":".png";
         String stem = filename.substring(0,filename.length()-ext.length());
         int suffix = 2;
         while (Files.exists(dest) && !Files.isSameFile(src,dest))
             dest = DIR.resolve(stem + "-" + suffix++ + ext);
-        if (!Files.exists(dest)) Files.copy(src,dest);
+        if(gif!=null)Files.write(dest,gif.png(),StandardOpenOption.CREATE_NEW);
+        else if(!Files.exists(dest))Files.copy(src,dest);
         reload();
         int i=files.indexOf(dest);
         if(i<0) throw new IOException("无法载入导入的表情");
@@ -154,12 +182,20 @@ final class Emotes {
         Identifier key=new Identifier("blick","bubble/"+id);
         var textures=MinecraftClient.getInstance().getTextureManager();
         if(bubbles.containsKey(id)) textures.destroyTexture(key);
-        upload(key, data);
+        upload(key,data,true);
         bubbles.put(id,new Bubble(key,data.length/Wire.EMOTE_BYTES,Util.getMeasuringTimeMs()+3200));
     }
     static int upload(Identifier key,byte[] data) {
+        return upload(key,data,false);
+    }
+    private static int upload(Identifier key,byte[] data,boolean world) {
         int frames=data.length/Wire.EMOTE_BYTES;
-        var tex=new NativeImageBackedTexture(32,32*frames,false);
+        var tex=new NativeImageBackedTexture(32,32*frames+(world?2:0),false);
+        // Keep the short sparkle burst in the same draw call as the head emote.
+        if(world)for(int x=0;x<32;x++){
+            tex.getImage().setColor(x,32*frames,0);
+            tex.getImage().setColor(x,32*frames+1,0xffffffff);
+        }
         for(int i=0;i<1024*frames;i++) {
             int at=i*4;
             tex.getImage().setColor(i%32,i/32,(data[at+3]<<24)|((data[at+2]&255)<<16)|((data[at+1]&255)<<8)|(data[at]&255));
@@ -199,7 +235,9 @@ final class Emotes {
             double bounce=Feedback.reducedMotion?0:Math.exp(-age/128)*Math.cos(age*.019);
             float scale=Feedback.reducedMotion?1f:(float)((1-.86*bounce)*Math.min(1,Math.max(0,remaining)/215.0));
             double rise=Feedback.reducedMotion?0:-.23*bounce+.038*Math.sin(age*.004);
-            stack.translate(offset.x,offset.y+p.getHeight()+1.11+rise,offset.z);
+            double size=net.minecraft.util.math.MathHelper.clamp(Math.sqrt(offset.length()/5.0),1,1.85);
+            scale*=size;
+            stack.translate(offset.x,offset.y+p.getHeight()+1.11+rise+.36*(size-1),offset.z);
             stack.multiply(camera.getRotation());
             // Match the horizontal axis of vanilla name labels. Text layers cull the back face.
             stack.scale(-scale,scale,scale);
@@ -209,11 +247,30 @@ final class Emotes {
             int alpha=(int)net.minecraft.util.math.MathHelper.clamp(remaining*.6,0,255);
             var mat=stack.peek();
             int n=item.getValue().frames;
-            float top=frame((long)age,n)/(float)n,bottom=top+1f/n;
+            float texHeight=32*n+2;
+            float top=32*frame((long)age,n)/texHeight,bottom=top+32/texHeight;
             corner(v,mat,-.36f,.72f,0,top,alpha);corner(v,mat,-.36f,0,0,bottom,alpha);
             corner(v,mat,.36f,0,1,bottom,alpha);corner(v,mat,.36f,.72f,1,top,alpha);
+            if(!Feedback.reducedMotion && age<960){
+                for(int i=0;i<5;i++){
+                    float t=(float)((age-90-i*47)/650);
+                    if(t<=0 || t>=1)continue;
+                    double a=i*2*Math.PI/5+.32;
+                    double r=.34+.25*(2*t-t*t);
+                    float x=(float)(r*Math.cos(a)),y=.36f+(float)(r*Math.sin(a))+.08f*t;
+                    float d=.048f*(float)Math.sin(Math.PI*t);
+                    int ink=(i&1)==0?TacticalUi.GOLD:TacticalUi.ACCENT;
+                    float uv=1-.5f/texHeight;
+                    sparkle(v,mat,x-d,y,uv,ink);sparkle(v,mat,x,y-1.6f*d,uv,ink);
+                    sparkle(v,mat,x+d,y,uv,ink);sparkle(v,mat,x,y+1.6f*d,uv,ink);
+                }
+            }
             stack.pop();
         }
+    }
+    private static void sparkle(VertexConsumer v,MatrixStack.Entry m,float x,float y,float uv,int color){
+        v.vertex(m.getPositionMatrix(),x,y,0).color(color>>16&255,color>>8&255,color&255,229)
+                .texture(.5f,uv).light(0xf000f0).next();
     }
     private static void corner(VertexConsumer v, MatrixStack.Entry m,float x,float y,float u,float t,int alpha){
         v.vertex(m.getPositionMatrix(),x,y,0).color(255,255,255,alpha).texture(u,t)

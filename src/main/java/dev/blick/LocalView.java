@@ -18,6 +18,7 @@ final class LocalView {
     private static float progress;
     private static long lastRender,smallSince;
     private static boolean miniature;
+    static PicturePointer picture;
 
     static void perspective(MinecraftClient mc, boolean remote) {
         if (remote) {
@@ -30,12 +31,17 @@ final class LocalView {
     }
 
     static boolean active() { return progress>0 || miniature; }
+    static boolean moving(){return progress>0 && progress<1;}
 
     static void compose(DrawContext ctx, MinecraftClient mc, boolean remote) {
+        picture=null;
         long now=Util.getMeasuringTimeMs();
-        float dt=lastRender==0 ? .05f : Math.min(.5f,(now-lastRender)/190f);
+        float dt=lastRender==0 ? .05f : Math.min(.5f,(now-lastRender)*Feedback.motionRate()/200f);
         lastRender=now;
-        if(remote && Lens.swapped){
+        boolean full=remote && !Lens.swapped;
+        if(full && progress==0 && !LiveView.fresh())return;
+        progress=Feedback.reducedMotion?(full?1:0):MathHelper.clamp(progress+(full?dt:-dt),0,1);
+        if(remote && Lens.swapped && progress==0){
             if(!miniature)smallSince=now;
             miniature=true;progress=0;
             drawSmallFeed(ctx,mc,now);
@@ -45,9 +51,6 @@ final class LocalView {
             miniature=false;
             if(!remote)LiveView.releaseIfIdle();
         }
-        // Keep the body full-size while the first remote frame is in flight.
-        if(remote && progress==0 && !LiveView.fresh())return;
-        progress=Feedback.reducedMotion?(remote?1:0):MathHelper.clamp(progress+(remote?dt:-dt),0,1);
         if (progress==0) {
             if (local!=null) { local.delete(); local=null; LiveView.releaseIfIdle(); }
             return;
@@ -85,7 +88,7 @@ final class LocalView {
                 ctx.getMatrices().pop();
             }
             ctx.fill(x-2,y-2,x+pw+2,y+ph+2,TacticalUi.PANEL);
-            ctx.fill(x-1,y-1,x+pw+1,y+ph+1,TacticalUi.ACCENT);
+            ctx.fill(x-1,y-1,x+pw+1,y+ph+1,BodyStatus.border(mc,now));
             ctx.draw();
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,local.fbo);
             GL30.glBlitFramebuffer(0,0,width,height,x*width/w,(h-y-ph)*height/h,
@@ -100,27 +103,18 @@ final class LocalView {
         ctx.fill(cx-4,cy,cx+5,cy+1,0xffffffff);
         ctx.fill(cx,cy-4,cx+1,cy+5,0xffffffff);
         if (progress>=.99f) {
-            int top=y+ph+1;
-            ctx.fill(x-2,top,x+pw+2,top+16,TacticalUi.PANEL);
-            TacticalUi.corners(ctx,x-2,y-2,pw+4,ph+4,8,TacticalUi.ACCENT);
-            ctx.drawTextWithShadow(mc.textRenderer,"本体",x+4,top+4,TacticalUi.ACCENT);
-            String target="未瞄准方块";
-            if (mc.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult hit
-                    && hit.getType()==net.minecraft.util.hit.HitResult.Type.BLOCK) {
-                target=mc.world.getBlockState(hit.getBlockPos()).getBlock().getName().getString();
-                if(mc.interactionManager.isBreakingBlock())target="挖掘 · "+target;
-            }
-            target=mc.textRenderer.trimToWidth(target,pw-34);
-            ctx.drawTextWithShadow(mc.textRenderer,target,x+pw-4-mc.textRenderer.getWidth(target),top+4,TacticalUi.WHITE);
+            if(remote && !Lens.swapped)picture=PicturePointer.fit(0,0,w,h,LiveView.remoteAspect,Lens.zoom(true));
+            BodyStatus.draw(ctx,mc,x,y,pw,ph,now);
         }
     }
 
     private static void drawSmallFeed(DrawContext ctx,MinecraftClient mc,long now){
         var box=InsetEditor.bounds(mc.getWindow().getScaledWidth(),mc.getWindow().getScaledHeight());
-        float t=Feedback.reducedMotion?1:MathHelper.clamp((now-smallSince)/210f,0,1);
+        float t=Feedback.reducedMotion?1:MathHelper.clamp((now-smallSince)*Feedback.motionRate()/190f,0,1);
         float size=1-.16f*(1-t)*(1-t);
         int w=Math.round(box.w()*size),h=Math.round(box.h()*size);
         int x=box.x()+(box.w()-w)/2,y=box.y()+(box.h()-h)/2;
+        picture=PicturePointer.fit(x,y,w,h,LiveView.remoteAspect,Lens.zoom(true));
         var mat=ctx.getMatrices();
         mat.push();mat.translate(x,y,-600);
         boolean writes=GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
@@ -139,8 +133,9 @@ final class LocalView {
     }
 
     static void reset() {
+        BodyStatus.reset();
         perspective(MinecraftClient.getInstance(),false);
         if (local!=null) local.delete();
-        local=null; progress=0; miniature=false; lastRender=0;
+        local=null; picture=null; progress=0; miniature=false; lastRender=0;
     }
 }

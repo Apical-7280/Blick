@@ -37,8 +37,10 @@ public record MiniProjection(int x,int y,int radius,double zoom,double sin,doubl
         double dx=Math.abs(mx-x),dy=Math.abs(my-y);
         return round?dx*dx+dy*dy<radius*radius:Math.max(dx,dy)<radius;
     }
-    int bx(double mx,double my){return (int)Math.floor(origin.x+((mx-x)*sin+(my-y)*cos)/zoom);}
-    int bz(double mx,double my){return (int)Math.floor(origin.z+((my-y)*sin-(mx-x)*cos)/zoom);}
+    double worldX(double mx,double my){return origin.x+((mx-x)*sin+(my-y)*cos)/zoom;}
+    double worldZ(double mx,double my){return origin.z+((my-y)*sin-(mx-x)*cos)/zoom;}
+    int bx(double mx,double my){return (int)Math.floor(worldX(mx,my));}
+    int bz(double mx,double my){return (int)Math.floor(worldZ(mx,my));}
     int sx(BlockPos p){return x+(int)Math.round(((p.getX()+.5-origin.x)*sin-(p.getZ()+.5-origin.z)*cos)*zoom);}
     int sy(BlockPos p){return y+(int)Math.round(((p.getZ()+.5-origin.z)*sin+(p.getX()+.5-origin.x)*cos)*zoom);}
 }

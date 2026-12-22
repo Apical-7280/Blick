@@ -21,7 +21,7 @@ import net.minecraft.world.*;
 import net.minecraft.world.gen.*;
 import net.minecraft.world.level.LevelInfo;
 
-// This initializer is present only in the two opt-in development test clients.
+// This initializer is present only in the opt-in test clients.
 public final class Smoke implements ClientModInitializer {
     private final boolean host="Host".equals(System.getProperty("blick.smoke.role"));
     private final Path dir=Path.of(System.getProperty("blick.smoke.dir"));
@@ -34,7 +34,11 @@ public final class Smoke implements ClientModInitializer {
     private int walking;
     private int guestRow;
     private BlockPos excluded;
-    private int recorded,guestFrames;
+    private int recorded,guestFrames,gifFrames;
+    private int observedStages;
+    private int originalKind;
+    private int concurrentStart;
+    private boolean restoredPlank;
     private final java.util.concurrent.ExecutorService writer=new java.util.concurrent.ThreadPoolExecutor(
             2,2,0,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.ArrayBlockingQueue<>(10),
             task->{Thread t=new Thread(task,"Blick test video");t.setDaemon(true);return t;},
@@ -55,6 +59,9 @@ public final class Smoke implements ClientModInitializer {
             mc.inGameHud.getChatHud().clear(false);
             timeline.append(recorded).append(' ').append(phase).append('\n');
             videoShot(mc,String.format(java.util.Locale.ROOT,"video-%04d",recorded++));
+        } else if(!host && has("gif-guest") && gifFrames<55){
+            mc.getToastManager().clear();mc.inGameHud.getChatHud().clear(false);
+            videoShot(mc,String.format(java.util.Locale.ROOT,"gif-%04d",gifFrames++));
         } else if(!host && (activeBubbleCount()>0 || guestFrames>0) && guestFrames<68){
             mc.getToastManager().clear();mc.inGameHud.getChatHud().clear(false);
             videoShot(mc,String.format(java.util.Locale.ROOT,"emoji-%04d",guestFrames++));
@@ -111,8 +118,20 @@ public final class Smoke implements ClientModInitializer {
     private long totalLatency;
     private float minYaw=360,maxYaw=-360;
     private BlockPos remoteMapPos;
+    private final java.util.Map<BlockPos,net.minecraft.block.BlockState> targetFloor=new java.util.HashMap<>();
+    private int orbitFrames;
+    private int peerStage;
+    private int buildStage;
+    private float initialOrbit;
+    private long orbitStart,orbitToken,orbitLatency;
     private int stepAt;
     private void observeFrames() {
+        if((phase>=101 && phase<=103 || phase>=150 && phase<=154 || phase==126)
+                && LiveView.fresh() && LiveView.received!=orbitToken && RemoteOrbit.active()){
+            long now=net.minecraft.util.Util.getMeasuringTimeMs();
+            if(orbitStart==0)orbitStart=now;
+            orbitFrames++;orbitToken=LiveView.received;orbitLatency+=now-orbitToken;
+        }
         if (phase!=9 || !LiveView.fresh() || LiveView.received==lastToken || LiveView.remoteEye.x<3990) return;
         long now=net.minecraft.util.Util.getMeasuringTimeMs();
         if(begin==0) begin=now;
@@ -127,9 +146,17 @@ public final class Smoke implements ClientModInitializer {
     private UUID guestId;
     private BlockPos first=new BlockPos(0,73,3),second=first.south();
     private boolean done,started;
-    private final long deadline=System.currentTimeMillis()+180_000;
+    private final long deadline=System.currentTimeMillis()+320_000;
     private String lastScreen="";
     @Override public void onInitializeClient(){
+        if(record){
+            Path game=net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
+            Path options=game.resolve("options.txt");
+            if(game.startsWith(dir.toAbsolutePath().normalize()) && !Files.exists(options)){
+                try{Files.writeString(options,"version:3465\nlang:zh_cn\nguiScale:2\ntutorialStep:none\npauseOnLostFocus:false\n",StandardOpenOption.CREATE_NEW);}
+                catch(java.io.IOException problem){throw new IllegalStateException(problem);}
+            }
+        }
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((ctx,delta)->observeFrames());
         ClientTickEvents.END_CLIENT_TICK.register(mc->{
             if(done)return;
@@ -137,7 +164,74 @@ public final class Smoke implements ClientModInitializer {
         });
     }
     private void mark(String file,String content){try{Files.writeString(dir.resolve(file),content);}catch(Exception e){throw new RuntimeException(e);}}
+    private static void holdView(MinecraftClient mc,boolean down){
+        for(var key:mc.options.allKeys)if(key.getTranslationKey().equals("key.blick.observe"))key.setPressed(down);
+    }
+    private void sharedView(MinecraftClient mc)throws Exception{
+        if(!third || !has("dual-start"))return;
+        if(!scout){
+            if(peerStage==0){
+                Feedback.orbitRate=20;OrbitPass.offer();
+                mark("dual-ready","20 fps");peerStage=1;
+            }else if(peerStage==1 && has("dual-close")){
+                Feedback.orbitRate=0;OrbitPass.offer();peerStage=2;
+            }else if(peerStage==2 && has("dual-open")){
+                Feedback.orbitRate=20;OrbitPass.offer();
+                mark("dual-reopened","20 fps");peerStage=3;
+            }
+            return;
+        }
+        if(peerStage==0 && has("dual-ready")){
+            var entry=mc.getNetworkHandler().getPlayerList().stream().filter(e->e.getProfile().getName().equals("Guest")).findFirst();
+            if(entry.isEmpty() || !Party.allowed(mc,entry.get().getProfile().getId()))return;
+            LiveView.selected=entry.get().getProfile().getId();holdView(mc,true);peerStage=1;stepAt=ticks;
+        }else if(peerStage==1 && LiveView.fresh() && ticks-stepAt>20 && !LiveView.transitioning()){
+            if(LiveView.remoteEye.x<3990 || Math.abs(LiveView.remoteEye.z-.5)>.3 || Math.abs(LiveView.remoteFov-66)<.02)throw new AssertionError("orbit crossed into FPP");
+            shot(mc,"scout-fpp");mark("dual-fpp","simultaneous regular stream");
+            RemoteOrbit.set(mc,new OrbitPose(-180,23,3.7f));peerStage=2;stepAt=ticks;
+        }else if(peerStage==2 && LiveView.fresh() && ticks-stepAt>20 && !LiveView.transitioning()){
+            if(!RemoteOrbit.active() || LiveView.remoteEye.z<3 || Math.abs(LiveView.remoteYaw+180)>1)throw new AssertionError("wrong Scout orbit "+LiveView.remoteEye);
+            shot(mc,"scout-orbit");mark("dual-scout","front orbit "+LiveView.remoteEye);peerStage=3;
+        }else if(peerStage==3 && has("dual-close") && !RemoteOrbit.active() && LiveView.fresh() && !LiveView.transitioning()){
+            if(Math.abs(LiveView.remoteEye.z-.5)>.3)throw new AssertionError("scout didn't fall back");
+            holdView(mc,false);mark("dual-left","fallback and release");peerStage=4;
+        }
+    }
     private boolean has(String file){return Files.exists(dir.resolve(file));}
+    private void place(MinecraftClient mc,int slot,BlockPos base){
+        mc.player.getInventory().selectedSlot=slot;
+        var hit=block(mc);
+        if(!hit.getBlockPos().equals(base) || hit.getSide()!=Direction.UP)
+            throw new AssertionError("builder not aiming at "+base+": "+hit);
+        if(!mc.interactionManager.interactBlock(mc.player,Hand.MAIN_HAND,hit).isAccepted())
+            throw new AssertionError("failed placing above "+base);
+        mc.player.swingHand(Hand.MAIN_HAND);
+    }
+    private void buildOnPier(MinecraftClient mc)throws Exception{
+        var post=Pier.POST;
+        mc.player.setYaw(0);
+        if(buildStage==0){
+            mc.player.setPitch(28);mc.player.getInventory().selectedSlot=2;
+            buildStage++;stepAt=ticks;
+        }else if(buildStage==1 && ticks-stepAt>=10){
+            place(mc,2,post.down());buildStage++;stepAt=ticks;
+        }else if(buildStage==2 && ticks-stepAt>=10 && mc.world.getBlockState(post).isOf(Blocks.GOLD_BLOCK)){
+            mc.player.setPitch(11.5f);mc.player.getInventory().selectedSlot=3;
+            buildStage++;stepAt=ticks;
+        }else if(buildStage==3 && ticks-stepAt>=10){
+            place(mc,3,post);buildStage++;stepAt=ticks;
+        }else if(buildStage==4 && ticks-stepAt>=10 && mc.world.getBlockState(post.up()).isOf(Blocks.LANTERN)){
+            shot(mc,"source-built");mark("source-built","real placement");buildStage++;stepAt=ticks;
+        }else if(buildStage==5 && has("remove-post")){
+            mc.player.setPitch(28);mc.player.getInventory().selectedSlot=0;
+            var hit=block(mc);
+            if(!hit.getBlockPos().equals(post))throw new AssertionError("wrong post "+hit);
+            mc.interactionManager.attackBlock(post,hit.getSide());mc.player.swingHand(Hand.MAIN_HAND);
+            buildStage++;stepAt=ticks;
+        }else if(buildStage==6 && ticks-stepAt>=10 && mc.world.getBlockState(post).isAir() && mc.world.getBlockState(post.up()).isAir()){
+            mc.player.setPitch(32);mark("post-removed","real break");buildStage++;
+        }
+    }
     private void step(MinecraftClient mc) throws Exception {
         if(System.currentTimeMillis()>deadline)throw new AssertionError("Timed out in phase "+phase);
         if(has("FAIL-guest")||has("FAIL-host")||has("finished")){done=true;mc.scheduleStop();return;}
@@ -169,10 +263,26 @@ public final class Smoke implements ClientModInitializer {
                 blending=true;
             }
         }
-        if(++ticks%5!=0)return;
+        // Drag the map once per frame tick so the recording follows the cursor smoothly.
+        if(++ticks%5!=0 && phase!=161 && phase!=181 && phase!=152)return;
         if(!host){
-            if(mc.player.getX()>3990 && LiveView.casting) {
-                mc.player.setYaw((float)(12*Math.sin(ticks*.11)));
+            sharedView(mc);
+            if(!scout && has("guide-start") && !has("guide")){
+                if(!has("guide-listening")){
+                    BlickClient.pings.clear();
+                    mark("guide-listening","watch for accidental pings");
+                }else if(!BlickClient.pings.isEmpty())throw new AssertionError("practice signal reached Guest");
+                else if(has("guide-done"))mark("guide-clear","no incoming pings");
+            }
+            if(!scout && has("build-post") && !has("post-removed"))buildOnPier(mc);
+            else if(mc.player.getX()>3990 && LiveView.casting) {
+                if(OrbitPass.currentViewer()!=null && !has("broadcaster.png")){
+                    if(mc.gameRenderer.getCamera().isThirdPerson() || mc.gameRenderer.getCamera().getPos().distanceTo(mc.player.getEyePos())>.3
+                            || !mc.options.getPerspective().isFirstPerson())throw new AssertionError("orbit moved broadcaster");
+                    shot(mc,"broadcaster");
+                }
+                boolean fixed=has("hold-still") && !has("turn-again") || has("align-xaero") && !has("xaero-picked");
+                mc.player.setYaw(fixed?0:(float)(12*Math.sin(ticks*.11)));
                 mc.player.getInventory().selectedSlot=(ticks/20)%2;
                 if (ticks%20==0) mc.player.swingHand(Hand.MAIN_HAND);
             }
@@ -199,6 +309,21 @@ public final class Smoke implements ClientModInitializer {
                 if((int)frames.invoke(bubble)!=4)throw new AssertionError("expected 4 animation frames");
                 mark("guest-emote","received animated custom sprite, four frames");stepAt=ticks;
             }
+            if(!scout && has("gif-sent") && !has("gif-guest") && activeBubbleCount()>0){
+                var f=Emotes.class.getDeclaredField("bubbles");f.setAccessible(true);
+                Object bubble=((java.util.Map<?,?>)f.get(null)).values().iterator().next();
+                var frames=bubble.getClass().getDeclaredMethod("frames");frames.setAccessible(true);
+                if((int)frames.invoke(bubble)==6){
+                    mark("gif-guest","received six GIF frames from Host");stepAt=ticks;
+                }
+            }
+            if(!scout && has("gif-guest") && !has("gif-bubble.png") && ticks-stepAt>=12)shot(mc,"gif-bubble");
+            if(!scout && has("use-favorite") && !has("favorite-received") && activeBubbleCount()>0){
+                var f=Emotes.class.getDeclaredField("bubbles");f.setAccessible(true);
+                var b=((java.util.Map<?,?>)f.get(null)).values().iterator().next();
+                var getter=b.getClass().getDeclaredMethod("frames");getter.setAccessible(true);
+                if((int)getter.invoke(b)==4)mark("favorite-received","received four-frame PNG from favorite sector 2");
+            }
             if(has("guest-emote") && !has("bubble.png") && ticks-stepAt>=5 && !scout){
                 shot(mc,"bubble");
                 var picture=javax.imageio.ImageIO.read(dir.resolve("bubble.png").toFile());
@@ -221,7 +346,7 @@ public final class Smoke implements ClientModInitializer {
                     try(var probe=new ServerSocket(0,1,InetAddress.getLoopbackAddress())){port=probe.getLocalPort();}
                     server.setOnlineMode(false);server.getNetworkIo().bind(InetAddress.getLoopbackAddress(),port);
                     // Match open-to-LAN pause semantics while keeping the listener loopback-only.
-                    var lan=net.minecraft.server.integrated.IntegratedServer.class.getDeclaredField("lanPort");
+                    var lan=net.minecraft.server.integrated.IntegratedServer.class.getDeclaredField(gameField("class_1132","field_5522","I"));
                     lan.setAccessible(true);lan.setInt(server,port);
                     mark("port",Integer.toString(port));
                 } catch(Exception e){mark("FAIL-host",e.toString());}
@@ -355,7 +480,46 @@ public final class Smoke implements ClientModInitializer {
         }
         if(phase==6 && has("guest-ping") && has("guest-emote") && has("bubble.png")){
             for(var key:mc.options.allKeys)if(key.getTranslationKey().equals("key.blick.observe"))key.setPressed(false);
-            mc.setScreen(new SightMap());phase++;return;
+            Path gif=GifChecks.prepare(dir);
+            var picker=new EmotePicker();mc.setScreen(picker);picker.filesDragged(java.util.List.of(gif));
+            phase=170;stepAt=ticks;return;
+        }
+        if(phase==170 && ticks-stepAt>=35 && mc.currentScreen instanceof EmotePicker ui && !ui.importing()){
+            shot(mc,"gif-preview");
+            ui.keyPressed(70,0,0);ui.keyReleased(70,0,0);
+            ui.mouseClicked(ui.width/2+36,ui.height/2+20,1);
+            phase=175;stepAt=ticks;return;
+        }
+        if(phase==175 && ticks-stepAt>=17 && mc.currentScreen instanceof EmotePicker ui){
+            shot(mc,"starred");ui.keyPressed(257,0,0);
+            Emotes.reload();GifChecks.verify();
+            if(!Emotes.favorites().equals(java.util.List.of("wish.anim.png","sprout.anim.png"))
+                    || !java.util.Arrays.equals(Emotes.wheelOrder(),new int[]{8,7,0,1,2,3,4,5,6}))
+                throw new AssertionError("wheel favorites "+Emotes.favorites());
+            var cancel=new EmotePicker();mc.setScreen(cancel);cancel.keyPressed(70,0,0);cancel.keyPressed(256,0,0);
+            Emotes.reload();
+            if(Emotes.favorites().size()!=2)throw new AssertionError("Esc lost favorites");
+            mark("gif","10 -> 6 frames, saved, alpha, partial disposal, rejected corrupt and oversize");
+            phase=171;stepAt=ticks;return;
+        }
+        if(phase==171 && ticks-stepAt>=22 && mc.currentScreen==null){
+            press(mc,mini?75:66,true);press(mc,mini?75:66,false);
+            mark("gif-sent","tap");phase=172;stepAt=ticks;return;
+        }
+        if(phase==172 && ticks-stepAt>=55 && has("gif-guest") && has("gif-bubble.png")){
+            press(mc,mini?75:66,true);phase=173;stepAt=ticks;return;
+        }
+        if(phase==173 && ticks-stepAt>=10 && mc.currentScreen instanceof EmoteWheel wheel){
+            mouse(mc,wheel.width/2+54,wheel.height/2-54);
+            phase=174;stepAt=ticks;return;
+        }
+        if(phase==174 && ticks-stepAt>=20){
+            shot(mc,"favorite-wheel");press(mc,mini?75:66,false);
+            if(!Emotes.name(Emotes.selected()).equals("wish.anim.png"))throw new AssertionError("favorite changed tap");
+            mark("use-favorite","send second favorite");stepAt=ticks;phase=176;return;
+        }
+        if(phase==176 && ticks-stepAt>=15 && has("favorite-received")){
+            mc.setScreen(new SightMap());phase=7;return;
         }
         if(phase==7 && mc.currentScreen instanceof SightMap sm){
             var field=SightMap.class.getDeclaredField("patches");field.setAccessible(true);
@@ -377,17 +541,12 @@ public final class Smoke implements ClientModInitializer {
             mc.setScreen(null);
             server.execute(()->{
                 var w=server.getOverworld();
-                for(int x=-9;x<=9;x++) for(int z=-3;z<=18;z++){
-                    var pos=new BlockPos(4000+x,71,z);
-                    w.setBlockState(pos,Math.abs(x)<=1?Blocks.SPRUCE_PLANKS.getDefaultState():Blocks.BLUE_CONCRETE.getDefaultState());
-                    if(Math.abs(x)==2 && z%3==0){
-                        w.setBlockState(pos.up(),Blocks.OAK_LOG.getDefaultState());
-                        w.setBlockState(pos.up(2),Blocks.LANTERN.getDefaultState());
-                    }
-                }
+                new Pier(w).build();
                 var guest=server.getPlayerManager().getPlayer(guestId);
                 guest.getInventory().setStack(0,new ItemStack(Items.TORCH,32));
                 guest.getInventory().setStack(1,new ItemStack(Items.OAK_PLANKS,32));
+                guest.getInventory().setStack(2,new ItemStack(Items.GOLD_BLOCK,32));
+                guest.getInventory().setStack(3,new ItemStack(Items.LANTERN,32));
                 guest.currentScreenHandler.sendContentUpdates();
                 guest.teleport(w,4000.5,72,.5,0,32);
             });phase=8;return;
@@ -401,8 +560,177 @@ public final class Smoke implements ClientModInitializer {
             if(maxYaw-minYaw<5 || frames<15)throw new AssertionError("remote motion missing");
             mark("stream",String.format(java.util.Locale.ROOT,"%d frames, %.1f fps, %d ms mean request to display",frames,fps,totalLatency/frames));
             if(!LiveView.insetActive() || mc.world.getBlockState(first).isAir())throw new AssertionError("inset/body missing");
-            shot(mc,"remote");press(mc,61,true);
-            stepAt=ticks;phase=94;return;
+            shot(mc,"remote");press(mc,342,true);
+            stepAt=ticks;phase=100;return;
+        }
+        if(phase==100 && ticks-stepAt>=10){
+            var editor=(InsetEditor)mc.currentScreen;
+            var bar=editor.toolbar();
+            editor.mouseClicked(bar.x()+90,bar.y()+10,0);
+            if(!RemoteOrbit.active() || BlickClient.target(mc)!=null)throw new AssertionError("orbit toggle");
+            stepAt=ticks;phase=101;return;
+        }
+        if(phase>=101 && phase<=103 && !RemoteOrbit.active())throw new AssertionError("orbit stopped "+RemoteOrbit.notice());
+        if(phase==101 && ticks-stepAt>=28 && LiveView.fresh() && !LiveView.transitioning()){
+            if(LiveView.remoteEye.z>-.5 || Math.abs(LiveView.remoteFov-66)>.02 || !has("broadcaster.png"))
+                throw new AssertionError("orbit eye "+LiveView.remoteEye+" fov="+LiveView.remoteFov+" guest="+has("broadcaster.png"));
+            shot(mc,"orbit-far");
+            initialOrbit=RemoteOrbit.goal().yaw();
+            RemoteOrbit.turn((-35-initialOrbit)/.8,0);
+            press(mc,342,false);holdView(mc,true);
+            server.execute(()->{
+                var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                me.changeGameMode(GameMode.SURVIVAL);
+                me.getInventory().setStack(2,new ItemStack(Items.WOODEN_PICKAXE));
+                me.currentScreenHandler.sendContentUpdates();
+                server.getOverworld().setBlockState(first,Blocks.COAL_ORE.getDefaultState());
+            });
+            stepAt=ticks;phase=150;return;
+        }
+        if(phase==150 && ticks-stepAt>=20 && LiveView.fresh()){
+            if(mc.currentScreen!=null || mc.interactionManager.getCurrentGameMode()!=GameMode.SURVIVAL
+                    || !mc.world.getBlockState(first).isOf(Blocks.COAL_ORE))throw new AssertionError("concurrent setup");
+            mc.player.getInventory().selectedSlot=2;
+            shot(mc,"pre-build");mark("build-post","use guest controls");stepAt=ticks;phase=151;return;
+        }
+        if(phase==151 && ticks-stepAt>=24 && concurrentStart==0){
+            var hit=block(mc);
+            if(!hit.getBlockPos().equals(first) || !mc.player.getMainHandStack().isOf(Items.WOODEN_PICKAXE))
+                throw new AssertionError("wrong ore / pick for concurrent dig");
+            mc.options.attackKey.setPressed(true);
+            if(!mc.interactionManager.attackBlock(first,hit.getSide()))throw new AssertionError("cannot mine ore");
+            concurrentStart=ticks;
+        }
+        if(phase==151 && has("source-built") && LiveView.fresh()){
+            stepAt=ticks;phase=152;return;
+        }
+        if(phase==152){
+            if(ticks-concurrentStart>110 || Lens.swapped || !RemoteOrbit.active())
+                throw new AssertionError("lost simultaneous gameplay, stage "+BodyStatus.stage(mc));
+            if(ticks-stepAt>=4 && LiveView.fresh() && BodyStatus.stage(mc)>=5 && !has("watch-build.png")){
+                shot(mc,"watch-build");
+                int change=goldPixels("watch-build")-goldPixels("pre-build");
+                if(change<100)throw new AssertionError("gold post did not appear while mining, change="+change);
+                mark("gold-gain","gold pixel gain "+change+" at mining stage "+BodyStatus.stage(mc));
+            }
+            if(mc.world.getBlockState(first).isAir() && !restoredPlank){
+                mc.options.attackKey.setPressed(false);mc.player.getInventory().selectedSlot=0;
+                var hit=block(mc);
+                if(!has("gold-gain") || !hit.getBlockPos().equals(second)
+                        || !mc.interactionManager.interactBlock(mc.player,Hand.MAIN_HAND,hit).isAccepted())
+                    throw new AssertionError("survival replace plank during active orbit");
+                mc.player.swingHand(Hand.MAIN_HAND);restoredPlank=true;
+                stepAt=ticks;
+            }
+            // Client-side prediction runs before the local channel forwards the interaction to the server.
+            if(restoredPlank && ticks-stepAt>=5 && (ticks-stepAt)%5==0 && !has("concurrent")){
+                boolean lastAttempt=ticks-stepAt>=35;
+                server.execute(()->{
+                    var w=server.getOverworld();var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                    if(!w.getBlockState(Pier.POST).isOf(Blocks.GOLD_BLOCK) || !w.getBlockState(Pier.POST.up()).isOf(Blocks.LANTERN)
+                            || !w.getBlockState(first).isOf(Blocks.OAK_PLANKS) || me.getInventory().getStack(0).getCount()!=31
+                            || me.getInventory().getStack(2).getDamage()!=1){
+                        if(lastAttempt)mark("FAIL-host","unexpected state: "+w.getBlockState(first)+" post="+w.getBlockState(Pier.POST)
+                                +" top="+w.getBlockState(Pier.POST.up())+" wood="+me.getInventory().getStack(0)
+                                +" wear="+me.getInventory().getStack(2).getDamage());
+                    }else mark("concurrent","Guest built a gold lantern post while Host mined coal ore and placed planks 4000 blocks away in survival");
+                });
+            }
+            if(restoredPlank && ticks-stepAt>=13 && has("concurrent") && LiveView.fresh()){
+                shot(mc,"watch-placed");mark("remove-post","placement confirmed");
+                server.execute(()->{
+                    var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                    me.changeGameMode(GameMode.CREATIVE);
+                    me.getInventory().setStack(2,ItemStack.EMPTY);
+                    me.currentScreenHandler.sendContentUpdates();
+                });
+                stepAt=ticks;phase=153;
+            }
+            return;
+        }
+        if(phase==153 && ticks-stepAt>=25 && has("post-removed") && LiveView.fresh()){
+            shot(mc,"watch-break");
+            if(goldPixels("watch-build")-goldPixels("watch-break")<100)throw new AssertionError("gold post still in stream");
+            mark("builder","guest placed gold + lantern and broke them, confirmed on stream");
+            press(mc,342,true);
+            RemoteOrbit.turn((initialOrbit+35)/.8,0);stepAt=ticks;phase=154;return;
+        }
+        if(phase==154 && ticks-stepAt>=12 && LiveView.fresh()){
+            var editor=(InsetEditor)mc.currentScreen;
+            editor.mouseClicked(155,110,0);editor.mouseScrolled(155,110,1);
+            stepAt=ticks;phase=102;return;
+        }
+        if(phase==102 && mc.currentScreen instanceof InsetEditor editor){
+            editor.mouseDragged(180,110,0,23,ticks-stepAt<=15?4:0);
+            if(ticks-stepAt<45)return;
+            editor.mouseReleased(240,110,0);
+            stepAt=ticks;phase=103;return;
+        }
+        if(phase==103 && ticks-stepAt>=22 && LiveView.fresh()){
+            if(LiveView.remoteEye.z<2 || Math.abs(MathHelper.wrapDegrees(LiveView.remoteYaw-RemoteOrbit.goal().yaw()))>4)
+                throw new AssertionError("orbit did not rotate "+LiveView.remoteEye+" yaw="+LiveView.remoteYaw+" wanted "+RemoteOrbit.goal());
+            shot(mc,"orbit-front");
+            if(BlickClient.target(mc)==null || BlickClient.target(mc).getX()<3990)throw new AssertionError("orbit missing aim");
+            var target=BlickClient.target(mc);
+            mark("orbit-stream",String.format(java.util.Locale.ROOT,"%d frames, %.1f fps, %d ms mean request to display; target %s",
+                    orbitFrames,(orbitFrames-1)*1000.0/(net.minecraft.util.Util.getMeasuringTimeMs()-orbitStart),orbitLatency/Math.max(1,orbitFrames),target));
+            server.execute(()->{
+                var world=server.getOverworld();
+                for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++){
+                    var pos=target.add(dx,0,dz);
+                    targetFloor.put(pos,world.getBlockState(pos));world.setBlockState(pos,Blocks.LIME_CONCRETE.getDefaultState());
+                }
+            });
+            phase=108;stepAt=ticks;return;
+        }
+        if(phase==108 && ticks-stepAt>=22 && LiveView.fresh()){
+            shot(mc,"orbit-calibration");
+            var pic=javax.imageio.ImageIO.read(dir.resolve("orbit-calibration.png").toFile());
+            int matches=0;
+            for(int dx=-4;dx<=4;dx++)for(int dy=-4;dy<=4;dy++){
+                var c=new java.awt.Color(pic.getRGB(pic.getWidth()/2+dx,pic.getHeight()/2+dy));
+                if(c.getGreen()>c.getRed()+25 && c.getGreen()>c.getBlue()+30)matches++;
+            }
+            if(matches<35)throw new AssertionError("reticle does not see targeted green block "+matches);
+            mark("calibration",matches+" green pixels / 81 inside the reticle");
+            server.execute(()->targetFloor.forEach((p,s)->server.getOverworld().setBlockState(p,s)));
+            phase=109;stepAt=ticks;return;
+        }
+        if(phase==109 && ticks-stepAt>=12){
+            BlickClient.pings.clear();
+            aimAt(mc,new BlockPos(4001,71,0));
+            press(mc,71,true);press(mc,71,false);
+            phase=130;stepAt=ticks;return;
+        }
+        if(phase==130 && ticks-stepAt>=15){
+            shot(mc,"orbit-pointer");
+            if(BlickClient.pings.stream().noneMatch(p->p.type()==8 && p.pos().equals(new BlockPos(4001,71,0))))
+                throw new AssertionError("off-center orbit pick "+BlickClient.pings);
+            mark("pointer-orbit","off-center 4001 71 0");
+            BlickClient.pings.clear();
+            press(mc,342,false);
+            for(var key:mc.options.allKeys)if(key.getTranslationKey().equals("key.blick.observe"))key.setPressed(true);
+            stepAt=ticks;phase=104;return;
+        }
+        if(phase==104 && ticks-stepAt>=10 && LiveView.fresh()){
+            if(!RemoteOrbit.active() || !block(mc).getBlockPos().equals(first))throw new AssertionError("lost orbit or local hit");
+            press(mc,71,true);press(mc,71,false);
+            stepAt=ticks;phase=105;return;
+        }
+        if(phase==105 && ticks-stepAt>=10 && BlickClient.pings.stream().anyMatch(p->p.pos().getX()>3990 && p.type()==8)){
+            shot(mc,"orbit-aim");BlickClient.pings.clear();
+            press(mc,342,true);stepAt=ticks;phase=106;return;
+        }
+        if(phase==106 && ticks-stepAt>=5 && mc.currentScreen instanceof InsetEditor editor){
+            editor.mouseClicked(50,100,1);press(mc,342,false);
+            for(var key:mc.options.allKeys)if(key.getTranslationKey().equals("key.blick.observe"))key.setPressed(true);
+            if(RemoteOrbit.active())throw new AssertionError("failed to restore first person");
+            stepAt=ticks;phase=107;return;
+        }
+        if(phase==107 && ticks-stepAt>=12 && LiveView.fresh() && !LiveView.transitioning()){
+            if(Math.abs(LiveView.remoteEye.z-.5)>.4 || LiveView.remoteHit==null)throw new AssertionError("stale orbit frame");
+            mark("orbit","4000 blocks: real third person, body independent, drag, zoom, certified ping and first-person return");
+            press(mc,61,true);stepAt=ticks;phase=94;return;
         }
         if(phase==94 && ticks-stepAt>=5){
             press(mc,61,false);stepAt=ticks;phase=95;return;
@@ -430,19 +758,86 @@ public final class Smoke implements ClientModInitializer {
             phase=10;return;
         }
         if(phase==10 && mc.world.getBlockState(first).isAir() && BlickClient.pings.stream().anyMatch(p->p.pos().getX()>3990)){
+            server.execute(()->{
+                var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                me.changeGameMode(GameMode.SURVIVAL);
+                me.teleport(server.getOverworld(),.5,72,.9,0,0);
+                me.getInventory().setStack(0,new ItemStack(Items.WOODEN_PICKAXE));
+                me.currentScreenHandler.sendContentUpdates();
+            });
+            stepAt=ticks;phase=180;return;
+        }
+        if(phase==180 && ticks-stepAt>=14 && mc.interactionManager.getCurrentGameMode()==GameMode.SURVIVAL
+                && mc.player.getMainHandStack().isOf(Items.WOODEN_PICKAXE)){
             var hit=block(mc);
             if(!hit.getBlockPos().equals(second))throw new AssertionError("wrong second block");
-            mc.interactionManager.attackBlock(second,hit.getSide());
-            phase=12;return;
+            if(Feedback.bodyMode!=1)throw new AssertionError("expected alert only as default");
+            mc.options.attackKey.setPressed(true);
+            if(!mc.interactionManager.attackBlock(second,hit.getSide()))throw new AssertionError("start survival digging");
+            stepAt=ticks;phase=181;return;
         }
-        if(phase==12 && mc.world.getBlockState(second).isAir()){
+        if(phase==181){
+            if(!LiveView.remote(mc) || Lens.swapped)throw new AssertionError("lost remote view during survival mining");
+            int stage=BodyStatus.stage(mc);
+            if(stage>=0)observedStages|=1<<stage;
+            if(ticks-stepAt==6)server.execute(()->{
+                var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                me.damage(me.getDamageSources().generic(),6);
+            });
+            if(stage>=6 && !has("body-mining.png") && BodyStatus.warning(mc,net.minecraft.util.Util.getMeasuringTimeMs()))
+                shot(mc,"body-mining");
+            if(mc.world.getBlockState(second).isAir()){
+                mc.options.attackKey.setPressed(false);
+                if(Integer.bitCount(observedStages)<7 || !has("body-mining.png") || mc.player.getHealth()!=14)
+                    throw new AssertionError("mining stages "+Integer.toBinaryString(observedStages)+" health "+mc.player.getHealth());
+                stepAt=ticks;phase=12;
+            }else if(ticks-stepAt>65)throw new AssertionError("survival dig stalled "+observedStages+" "+mc.mouse.isCursorLocked());
+            return;
+        }
+        if(phase==12 && ticks-stepAt>=5 && mc.world.getBlockState(second).isAir()){
             mc.player.getInventory().selectedSlot=1;
             var hit=block(mc);
-            mc.interactionManager.interactBlock(mc.player,Hand.MAIN_HAND,hit);
+            if(!mc.interactionManager.interactBlock(mc.player,Hand.MAIN_HAND,hit).isAccepted())
+                throw new AssertionError("survival place failed "+hit);
             phase=13;return;
         }
         if(phase==13 && mc.world.getBlockState(second).isOf(Blocks.WALL_TORCH)){
             shot(mc,"torch");
+            server.execute(()->{
+                var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                if(!server.getOverworld().getBlockState(second).isOf(Blocks.WALL_TORCH)
+                        || me.getInventory().getStack(1).getCount()!=31 || me.getInventory().getStack(0).getDamage()!=1)
+                    mark("FAIL-host","survival placement / inventory confirmation");
+                else mark("survival",Integer.bitCount(observedStages)+" breaking stages, 14/20 hp, 1 pick wear and 1 torch used on server");
+            });
+            stepAt=ticks;phase=182;return;
+        }
+        if(phase==182 && ticks-stepAt>=14 && has("survival")){
+            if(Lens.swapped || BodyStatus.stage(mc)!=-1)throw new AssertionError("unexpected switch or lingering progress");
+            Feedback.bodyMode=2;
+            server.execute(()->{
+                var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                me.damage(me.getDamageSources().generic(),2);
+            });
+            phase=183;stepAt=ticks;return;
+        }
+        if(phase==183 && ticks-stepAt>=19){
+            if(!Lens.swapped || !guestId.equals(LiveView.watching) || LiveView.hideBodyCrosshair() || mc.player.getHealth()!=12)
+                throw new AssertionError("damaged body did not become primary "+mc.player.getHealth());
+            shot(mc,"body-return");Feedback.bodyMode=1;
+            press(mc,92,true);press(mc,92,false);
+            stepAt=ticks;phase=184;return;
+        }
+        if(phase==184 && ticks-stepAt>=16){
+            if(Lens.swapped || !LiveView.hideBodyCrosshair() || !LiveView.fresh())throw new AssertionError("manual restore failed");
+            mark("body-return","alert only, auto swap on next hit, restore with swap key");
+            server.execute(()->{
+                var me=server.getPlayerManager().getPlayer(mc.player.getUuid());
+                me.changeGameMode(GameMode.CREATIVE);
+                me.teleport(server.getOverworld(),.5,72,.5,0,0);
+                me.setHealth(me.getMaxHealth());
+                me.getInventory().setStack(0,new ItemStack(Items.OAK_PLANKS,32));me.currentScreenHandler.sendContentUpdates();
+            });
             stepAt=ticks;phase=25;return;
         }
         if(phase==25 && ticks-stepAt>=9 && LiveView.fresh() && LiveView.remoteHit!=null) {
@@ -473,7 +868,7 @@ public final class Smoke implements ClientModInitializer {
         if(phase==33 && ticks-stepAt>=(record?15:4)) {
             shot(mc,"inset");
             var editor=(InsetEditor)mc.currentScreen;
-            int bx=(editor.width-102-mc.textRenderer.getWidth("拖动定位   窗内滚轮缩放   窗外滚轮推拉   松键保存"))/2+40;
+            int bx=editor.toolbar().x()+28;
             editor.mouseClicked(bx,editor.height-36,0);
             if(!Lens.swapped)throw new AssertionError("swap button did not activate");
             editor.mouseScrolled(editor.width-1,editor.height-1,2);
@@ -491,6 +886,7 @@ public final class Smoke implements ClientModInitializer {
             phase=14;return;
         }
         if(phase==14 && !LiveView.insetActive() && LiveView.watching==null){
+            mark("hold-still","align target");
             press(mc,72,true);phase=15;return;
         }
         if(phase==15 && mc.currentScreen instanceof SightMap sm){
@@ -519,6 +915,14 @@ public final class Smoke implements ClientModInitializer {
         if(phase==18){shot(mc,"wheel");press(mc,71,false);phase=19;return;}
         if(phase==19 && BlickClient.pings.stream().anyMatch(p->p.pos().equals(remoteMapPos) && p.type()==0)){
             mark("tactical","H hover + video preview + G wheel at "+remoteMapPos);
+            startPreviewPick(mc,mc.currentScreen,140);
+            return;
+        }
+        if(phase==140 && ticks-stepAt>=18){
+            sendPreviewPick(mc,"tactical-video");return;
+        }
+        if(phase==141 && ticks-stepAt>=15){
+            checkPreviewPick("tactical-picked");
             press(mc,72,false);
             phase=20;return;
         }
@@ -567,10 +971,236 @@ public final class Smoke implements ClientModInitializer {
         }
         if(phase==39 && BlickClient.pings.stream().anyMatch(p->p.pos().equals(remoteMapPos))) {
             mark("mini-remote","accepted "+remoteMapPos);
-            press(mc,342,false);phase=40;stepAt=ticks;return;
+            startPreviewPick(mc,mc.currentScreen,142);
+            return;
+        }
+        if(phase==142 && ticks-stepAt>=18){
+            sendPreviewPick(mc,"mini-video");return;
+        }
+        if(phase==143 && ticks-stepAt>=15){
+            checkPreviewPick("mini-picked");
+            press(mc,70,true);press(mc,70,false);
+            phase=160;stepAt=ticks;return;
+        }
+        if(phase==160 && ticks-stepAt>=15){
+            var cm=(CornerMap)mc.currentScreen;
+            var map=corner(cm);
+            if(!BlockPos.ofFloored(map.origin()).equals(PREVIEW_POINT))throw new AssertionError("event focus "+map);
+            shot(mc,"mini-event");
+            BlickClient.pings.clear();
+            cm.mouseClicked(map.x(),map.y(),0);
+            phase=161;stepAt=ticks;return;
+        }
+        if(phase==161 && ticks-stepAt>0){
+            var cm=(CornerMap)mc.currentScreen;
+            var map=corner(cm);
+            int d=Math.min(14,ticks-stepAt);
+            int x=map.x()+2*d,y=map.y()-d;
+            mouse(mc,x,y);cm.mouseDragged(x,y,0,2,-1);
+            if(d==14){
+                cm.mouseReleased(x,y,0);
+                for(int i=0;i<3;i++)cm.mouseScrolled(x,y,1);
+                phase=162;stepAt=ticks;
+            }
+            return;
+        }
+        if(phase==162 && ticks-stepAt>=17){
+            var cm=(CornerMap)mc.currentScreen;
+            var projection=corner(cm);
+            if(!BlickClient.pings.isEmpty() || projection.zoom()!=8
+                    || Math.abs(projection.worldX(projection.x()+28,projection.y()-14)-PREVIEW_POINT.getX()-.5)>.01
+                    || Math.abs(projection.worldZ(projection.x()+28,projection.y()-14)-PREVIEW_POINT.getZ()-.5)>.01)
+                throw new AssertionError("minimap moved underneath cursor or accidental ping "+projection);
+            shot(mc,"mini-panned");
+            remoteMapPos=new BlockPos(4001,71,3);
+            mouse(mc,projection.sx(remoteMapPos),projection.sy(remoteMapPos));
+            phase=163;stepAt=ticks;return;
+        }
+        if(phase==163 && ticks-stepAt>=12){
+            var cm=(CornerMap)mc.currentScreen;
+            var projection=corner(cm);
+            int x=projection.sx(remoteMapPos),y=projection.sy(remoteMapPos);
+            cm.mouseClicked(x,y,0);cm.mouseReleased(x,y,0);
+            phase=164;stepAt=ticks;return;
+        }
+        if(phase==164 && ticks-stepAt>=15){
+            if(BlickClient.pings.size()!=1 || !BlickClient.pings.get(0).pos().equals(remoteMapPos))
+                throw new AssertionError("wrong map click after pan "+BlickClient.pings);
+            shot(mc,"mini-clicked");
+            BlickClient.pings.clear();
+            // Mouse press, movement and release before another render callback.
+            var projection=corner((CornerMap)mc.currentScreen);
+            press(mc,71,true);
+            mouse(mc,projection.sx(remoteMapPos)+35,projection.sy(remoteMapPos));
+            press(mc,71,false);
+            phase=166;stepAt=ticks;return;
+        }
+        if(phase==166 && ticks-stepAt>=12){
+            if(BlickClient.pings.size()!=1 || BlickClient.pings.get(0).type()!=2
+                    || !BlickClient.pings.get(0).pos().equals(remoteMapPos))
+                throw new AssertionError("missed one-frame signal flick "+BlickClient.pings);
+            mark("flick","right flick before next render, posted on-way at 4001 71 3");
+            shot(mc,"mini-flick");
+            press(mc,81,true);press(mc,81,false);
+            phase=165;stepAt=ticks;return;
+        }
+        if(phase==165 && ticks-stepAt>=10){
+            var cm=(CornerMap)mc.currentScreen;
+            if(corner(cm).origin().squaredDistanceTo(new Vec3d(4000.5,72.5,.5))>.01)throw new AssertionError("Q did not recenter "+corner(cm));
+            shot(mc,"mini-recentered");
+            mark("mini-pan","F to event, drag 28/-14, zoom 5 to 8, click 4001/71/3, Q to guest");
+            var row=cm.portrait(guestId);
+            if(row==null)throw new AssertionError("missing map portrait");
+            mouse(mc,row.left()+11,row.top()+10);
+            cm.mouseClicked(row.left()+11,row.top()+10,0);
+            if(!guestId.equals(LiveView.selected))throw new AssertionError("portrait did not select");
+            cm.mouseClicked(row.left()+11,row.top()+10,1);
+            if(!BlickClient.pinned(guestId))throw new AssertionError("map portrait did not pin");
+            phase=110;stepAt=ticks;return;
+        }
+        if(phase==110 && ticks-stepAt>=15){
+            shot(mc,"pin-map");press(mc,342,false);phase=111;stepAt=ticks;return;
+        }
+        if(phase==111 && ticks-stepAt>=28 && LiveView.fresh()){
+            if(!Lens.swapped || !BlickClient.pinned(guestId) || LiveView.hideBodyCrosshair()
+                    || !guestId.equals(LiveView.watching) || BlickClient.target(mc).getX()>5)throw new AssertionError("pin not local");
+            shot(mc,"pinned");HudChecks.compass(mc);phase=155;stepAt=ticks;return;
+        }
+        if(phase==155 && ticks-stepAt>=24){
+            shot(mc,"compass");BlickClient.pings.clear();
+            mark("edges","8 bearings, layout collision tests at 6 sizes, zoom projection and remote axes");
+            press(mc,342,true);phase=156;stepAt=ticks;return;
+        }
+        if(phase==156 && ticks-stepAt>=8){
+            if(!(mc.currentScreen instanceof InsetEditor))throw new AssertionError("expected pin editor");
+            press(mc,69,true);press(mc,69,false);phase=157;stepAt=ticks;return;
+        }
+        if(phase==157 && ticks-stepAt>=12){
+            if(!(mc.currentScreen instanceof CornerMap) || !BlickClient.pinned(guestId))throw new AssertionError("E to map lost pin");
+            press(mc,342,false);phase=158;stepAt=ticks;return;
+        }
+        if(phase==158 && ticks-stepAt>=19 && LiveView.fresh()){
+            if(!Lens.swapped || !BlickClient.pinned(guestId))throw new AssertionError("pin lost on map close");
+            mark("shortcut","E to map and restore pin");press(mc,86,true);phase=112;stepAt=ticks;return;
+        }
+        if(phase==112 && ticks-stepAt>=20 && LiveView.fresh()){
+            if(Lens.swapped || !LiveView.hideBodyCrosshair() || BlickClient.target(mc).getX()<3990)
+                throw new AssertionError("pin did not expand");
+            shot(mc,"pin-expanded");press(mc,86,false);phase=113;stepAt=ticks;return;
+        }
+        if(phase==113 && ticks-stepAt>=18){
+            if(!Lens.swapped || !BlickClient.pinned(guestId) || !LiveView.fresh())throw new AssertionError("pin not restored");
+            press(mc,342,true);phase=114;stepAt=ticks;return;
+        }
+        if(phase==114 && ticks-stepAt>=12){
+            if(!(mc.currentScreen instanceof InsetEditor))throw new AssertionError("pinned editor");
+            BlickClient.pings.clear();
+            aimAt(mc,new BlockPos(4001,71,6));
+            phase=131;stepAt=ticks;return;
+        }
+        if(phase==131 && ticks-stepAt>=14){
+            shot(mc,"pin-pointer");
+            press(mc,71,true);
+            double px=mc.mouse.getX()*mc.currentScreen.width/mc.getWindow().getWidth();
+            double py=mc.mouse.getY()*mc.currentScreen.height/mc.getWindow().getHeight();
+            mouse(mc,px,py-52);mark("turn-again","view moves with wheel held");
+            phase=132;stepAt=ticks;return;
+        }
+        if(phase==132 && ticks-stepAt>=25){
+            shot(mc,"pin-wheel");press(mc,71,false);
+            phase=133;stepAt=ticks;return;
+        }
+        if(phase==133 && ticks-stepAt>=15){
+            if(BlickClient.pings.stream().noneMatch(p->p.type()==0 && p.pos().equals(new BlockPos(4001,71,6))))
+                throw new AssertionError("off-center pin pick "+BlickClient.pings);
+            mark("pointer-pin","off-center 4001 71 6, wheel held for 1.25s while source turns");
+            shot(mc,"pin-pointed");
+            var row=Party.row(guestId);
+            if(row==null)throw new AssertionError("missing HUD portrait");
+            mouse(mc,row.left()+12,row.top()+10);
+            stepAt=ticks;phase=115;return;
+        }
+        if(phase==115 && ticks-stepAt>=14){
+            shot(mc,"pin-controls");
+            var row=Party.row(guestId);
+            mc.currentScreen.mouseClicked(row.left()+12,row.top()+10,1);
+            if(BlickClient.pinned(guestId))throw new AssertionError("HUD portrait did not release");
+            press(mc,342,false);phase=116;stepAt=ticks;return;
+        }
+        if(phase==116 && ticks-stepAt>=10 && mc.currentScreen==null){
+            if(LiveView.watching!=null || LiveView.insetActive())throw new AssertionError("still watching");
+            mark("pin","map select, pin, release Alt, expand and restore V, HUD portrait unpin");
+            var ui=new BlickSettings();mc.setScreen(ui);ui.keyPressed(67,0,0);ui.keyPressed(263,0,0);
+            ui.keyPressed(265,0,0);ui.keyPressed(263,0,0);
+            ui.keyPressed(256,0,0);
+            if(Feedback.orbitRate!=10 || Feedback.bodyMode!=1)throw new AssertionError("did not cancel camera preferences");
+            ui=new BlickSettings();mc.setScreen(ui);ui.keyPressed(67,0,0);
+            ui.keyPressed(262,0,0);ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);
+            ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);
+            ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);
+            phase=117;stepAt=ticks;return;
+        }
+        if(phase==117 && ticks-stepAt>=25){
+            shot(mc,"camera-settings");
+            originalKind=BlickClient.kind;BlickClient.pings.clear();
+            heard.remove("clear");heard.remove("retreat");
+            mark("guide-start","open before saving camera changes");
+            mc.currentScreen.keyPressed(47,0,0);
+            if(!(mc.currentScreen instanceof FieldGuide))throw new AssertionError("guide did not open");
+            mouse(mc,mc.currentScreen.width/2,mc.currentScreen.height/2);
+            phase=190;stepAt=ticks;return;
+        }
+        if(phase==190 && ticks-stepAt>=21 && has("guide-listening")){
+            shot(mc,"guide-view");
+            mc.currentScreen.mouseScrolled(0,0,-1);
+            phase=191;stepAt=ticks;return;
+        }
+        if(phase==191 && ticks-stepAt>=15){
+            shot(mc,"guide-map");
+            var ui=mc.currentScreen;
+            ui.keyPressed(262,0,0);
+            ui.mouseClicked((ui.width-300)/2+45,(ui.height-224)/2+70,0);
+            phase=192;stepAt=ticks;return;
+        }
+        if(phase==192 && ticks-stepAt>=22){
+            shot(mc,"guide-signals");
+            if(!heard.contains("retreat"))throw new AssertionError("guide sound missing");
+            var ui=mc.currentScreen;
+            press(mc,71,true);
+            ui.mouseScrolled(0,0,1);
+            mouse(mc,ui.width/2-45,ui.height/2-10);
+            phase=193;stepAt=ticks;return;
+        }
+        if(phase==193 && ticks-stepAt>=22){
+            shot(mc,"guide-practice");
+            press(mc,71,false);
+            phase=194;stepAt=ticks;return;
+        }
+        if(phase==194 && ticks-stepAt>=18){
+            if(!heard.contains("clear") || !BlickClient.pings.isEmpty() || originalKind!=BlickClient.kind)
+                throw new AssertionError("practice changed real signal or failed to preview "+heard);
+            shot(mc,"guide-tried");
+            mark("guide-done","audition complete");
+            mc.currentScreen.keyPressed(262,0,0);
+            phase=195;stepAt=ticks;return;
+        }
+        if(phase==195 && ticks-stepAt>=18 && has("guide-clear")){
+            shot(mc,"guide-emote");
+            mc.currentScreen.keyPressed(256,0,0);
+            if(!(mc.currentScreen instanceof BlickSettings) || Feedback.bodyMode!=1)
+                throw new AssertionError("guide did not retain unsaved settings");
+            mark("guide","4 pages, click and G practice on second wheel page, no guest ping, original type preserved");
+            mc.currentScreen.keyPressed(257,0,0);
+            if(Feedback.orbitRate!=20 || Feedback.speed!=2 || !Feedback.stats || Feedback.bodyMode!=2 ||
+                !Files.readString(Emotes.DIR.resolveSibling("feedback.properties")).contains("bodyMode=2") ||
+                !Files.readString(Emotes.DIR.resolveSibling("feedback.properties")).contains("orbitRate=20"))
+                throw new AssertionError("camera settings not applied");
+            mark("camera-settings","Esc cancel, 20 fps, responsive camera, metrics and damage swap saved");
+            phase=40;stepAt=ticks;return;
         }
         if(phase==40 && mc.currentScreen==null && ticks-stepAt>=5){
             if(!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("xaeroworldmap")) { finish(mc);return; }
+            mark("align-xaero","hold target");
             press(mc,77,true);phase=23;stepAt=ticks;return;
         }
         if(phase==23 && ticks-stepAt>=15){
@@ -607,6 +1237,14 @@ public final class Smoke implements ClientModInitializer {
         }
         if(phase==22 && BlickClient.pings.stream().anyMatch(p->p.pos().equals(remoteMapPos))){
             mark("xaero","Xaero hover preview + native cursor G ping at "+remoteMapPos);
+            var field=XaeroBridge.class.getDeclaredField("current");field.setAccessible(true);
+            startPreviewPick(mc,field.get(null),144);return;
+        }
+        if(phase==144 && ticks-stepAt>=25){
+            sendPreviewPick(mc,"xaero-video");return;
+        }
+        if(phase==145 && ticks-stepAt>=14){
+            checkPreviewPick("xaero-picked");
             finish(mc);
         }
         if(phase==41 && mc.getNetworkHandler().getPlayerList().size()>=3) {
@@ -623,6 +1261,50 @@ public final class Smoke implements ClientModInitializer {
         }
         if(phase==42 && Party.allowed(mc,scoutId) && LiveView.fresh() && ticks-stepAt>35 && LiveView.remoteEye.x>3990){
             shot(mc,"team");
+            mark("dual-start","request independent cameras");
+            RemoteOrbit.set(mc,new OrbitPose(0,21,4.4f));stepAt=ticks;phase=120;return;
+        }
+        if(phase==120 && ticks-stepAt>=25 && has("dual-fpp") && LiveView.fresh() && !LiveView.transitioning()){
+            if(!RemoteOrbit.active() || LiveView.remoteEye.z>=-2 || Math.abs(LiveView.remoteYaw)>1)throw new AssertionError("host did not keep view");
+            shot(mc,"dual-host");stepAt=ticks;phase=121;return;
+        }
+        if(phase==121 && ticks-stepAt>=24 && has("dual-scout") && LiveView.fresh()){
+            if(LiveView.remoteEye.z>=-2 || Math.abs(LiveView.remoteYaw)>1)throw new AssertionError("cameras crossed");
+            mark("dual-close","turn off while two clients orbit");
+            stepAt=ticks;phase=122;return;
+        }
+        if(phase==122 && has("dual-left") && !RemoteOrbit.active() && LiveView.fresh() && !LiveView.transitioning()){
+            if(Math.abs(LiveView.remoteEye.z-.5)>.3)throw new AssertionError("host didn't fall back");
+            mark("dual-open","reopen after denial");
+            server.execute(()->{
+                for(int x=3998;x<=4002;x++)for(int y=72;y<=75;y++)
+                    server.getOverworld().setBlockState(new BlockPos(x,y,-1),Blocks.STONE_BRICKS.getDefaultState());
+            });
+            stepAt=ticks;phase=123;return;
+        }
+        if(phase==123 && ticks-stepAt>=18 && has("dual-reopened")){
+            RemoteOrbit.set(mc,new OrbitPose(0,21,4.4f));stepAt=ticks;phase=124;return;
+        }
+        if(phase==124 && ticks-stepAt>=14 && !RemoteOrbit.active() && LiveView.fresh() && !LiveView.transitioning()){
+            if(!RemoteOrbit.notice().contains("受阻"))throw new AssertionError("missing collision fallback "+RemoteOrbit.notice());
+            mark("dual","independent FPP + orbit, two separate orbits, disable returns both, solid wall blocks orbit");
+            server.execute(()->{
+                for(int x=3998;x<=4002;x++)for(int y=72;y<=75;y++)
+                    server.getOverworld().setBlockState(new BlockPos(x,y,-1),Blocks.AIR.getDefaultState());
+            });
+            stepAt=ticks;phase=125;return;
+        }
+        if(phase==125 && ticks-stepAt>=30 && LiveView.fresh()){
+            orbitFrames=0;orbitToken=orbitStart=orbitLatency=0;
+            RemoteOrbit.set(mc,new OrbitPose(-30,21,4.4f));stepAt=ticks;phase=126;return;
+        }
+        if(phase==126 && ticks-stepAt>=80 && LiveView.fresh()){
+            double fps=(orbitFrames-1)*1000.0/(net.minecraft.util.Util.getMeasuringTimeMs()-orbitStart);
+            if(!RemoteOrbit.active() || orbitFrames<24 || fps>21 || Math.abs(LiveView.remoteYaw+30)>1)
+                throw new AssertionError("20 fps profile "+fps+" frames="+orbitFrames+" "+RemoteOrbit.notice());
+            shot(mc,"orbit-fast");
+            mark("orbit-fast",String.format(java.util.Locale.ROOT,"%d frames, %.1f fps, %d ms mean request to display",
+                    orbitFrames,fps,orbitLatency/orbitFrames));
             press(mc,net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("xaeroworldmap")?91:93,true);
             phase=43;return;
         }
@@ -776,11 +1458,16 @@ public final class Smoke implements ClientModInitializer {
                 x=(int)sx.invoke(sm,pts[i][0])+4;y=(int)sy.invoke(sm,pts[i][1])+4;
                 if(i==0)sm.mouseClicked(x,y,0);else sm.mouseDragged(x,y,0,0,0);
             }
+            var draft=SightMap.class.getDeclaredField("draft");draft.setAccessible(true);
+            mark("drawn-nodes",draft.get(sm).toString());
             mouse(mc,x,y);sm.mouseReleased(x,y,0);
             phase=67;stepAt=ticks;return;
         }
         if(phase==67 && ticks-stepAt>=24 && mc.currentScreen instanceof SightMap sm){
-            if(!Atlas.hasRoute(mc.player.getUuid()) || !has("route-guest"))throw new AssertionError("route missing");
+            if(!Atlas.hasRoute(mc.player.getUuid()) || !has("route-guest")){
+                shot(mc,"route-failed");
+                throw new AssertionError("route missing "+Files.readString(dir.resolve("drawn-nodes")));
+            }
             shot(mc,"route");sm.keyPressed(70,0,0);phase=68;stepAt=ticks;return;
         }
         if(phase==68 && ticks-stepAt>=10 && walking<8){
@@ -918,20 +1605,76 @@ public final class Smoke implements ClientModInitializer {
         }
     }
     private void finish(MinecraftClient mc){
-        if(third && phase<41){
+        if(third && !has("invite")){
             mc.setScreen(null);mark("invite","ready");phase=41;return;
         }
+        for(String item:new String[]{"flick","favorite-received","gif","gif-guest","mini-pan","edges","shortcut","builder","guest-emote","visible-emote","calibration","orbit","pin","pointer-orbit","pointer-pin","lens",
+                "local-blocks","concurrent","survival","body-return","guide","far","layout","mini-remote","tactical","mini-picked","tactical-picked","camera-settings"})
+            if(!has(item))throw new AssertionError("missing required smoke step "+item);
+        if(net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("xaeroworldmap") && (!has("xaero") || !has("xaero-picked")))
+            throw new AssertionError("missing Xaero steps");
+        if(third)for(String item:new String[]{"dual","orbit-fast","transition","assist","atlas","style"})
+            if(!has(item))throw new AssertionError("missing three-client step "+item);
         writer.shutdown();
         try { if(!writer.awaitTermination(10,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("video frames outstanding"); }
         catch(InterruptedException e){throw new AssertionError(e);}
         mark("finished","PASS");done=true;mc.scheduleStop();
     }
+    private int goldPixels(String name)throws Exception{
+        var pic=javax.imageio.ImageIO.read(dir.resolve(name+".png").toFile());
+        int n=0;
+        for(int x=pic.getWidth()/3;x<pic.getWidth()*2/3;x++)for(int y=pic.getHeight()/5;y<pic.getHeight()*4/5;y++){
+            int rgb=pic.getRGB(x,y);
+            if((rgb>>16&255)>165 && (rgb>>8&255)>140 && (rgb&255)<100)n++;
+        }
+        return n;
+    }
     private void shot(MinecraftClient mc,String name)throws Exception{
         try(var shot=ScreenshotRecorder.takeScreenshot(mc.getFramebuffer())){shot.writeTo(dir.resolve(name+".png"));}
     }
+    private void aimAt(MinecraftClient mc,BlockPos pos)throws Exception{
+        aimAt(mc,pos,LocalView.picture);
+    }
+    private static final BlockPos PREVIEW_POINT=new BlockPos(3999,71,5);
+    private MiniProjection corner(CornerMap cm)throws Exception{
+        var f=CornerMap.class.getDeclaredField("map");f.setAccessible(true);return (MiniProjection)f.get(cm);
+    }
+    private void startPreviewPick(MinecraftClient mc,Object panel,int next)throws Exception{
+        var field=panel.getClass().getDeclaredField("picture");field.setAccessible(true);
+        var preview=(PicturePointer)field.get(panel);
+        if(preview==null)throw new AssertionError("preview missing "+panel);
+        BlickClient.pings.clear();
+        aimAt(mc,PREVIEW_POINT,preview);stepAt=ticks;phase=next;
+    }
+    private void sendPreviewPick(MinecraftClient mc,String label)throws Exception{
+        shot(mc,label);
+        press(mc,71,true);press(mc,71,false);
+        stepAt=ticks;phase++;
+    }
+    private void checkPreviewPick(String label){
+        if(BlickClient.pings.stream().noneMatch(p->p.type()==8 && p.pos().equals(PREVIEW_POINT)))
+            throw new AssertionError(label+" wrong preview pick "+BlickClient.pings);
+        mark(label,"off-center "+PREVIEW_POINT);
+    }
+    private void aimAt(MinecraftClient mc,BlockPos pos,PicturePointer area)throws Exception{
+        Vec3d rel=Vec3d.ofBottomCenter(pos).add(0,1,0).subtract(LiveView.remoteEye);
+        Vec3d forward=Vec3d.fromPolar(LiveView.remotePitch,LiveView.remoteYaw);
+        Vec3d right=Vec3d.fromPolar(0,LiveView.remoteYaw+90);
+        double scale=rel.dotProduct(forward)*Math.tan(Math.toRadians(LiveView.remoteFov*.5));
+        double u=rel.dotProduct(right)/(scale*LiveView.remoteAspect);
+        double v=rel.dotProduct(right.crossProduct(forward))/scale;
+        double x=area.left()+area.w()*.5*(1+u*Wire.WIDTH/area.sw());
+        double y=area.top()+area.h()*.5*(1-v*Wire.HEIGHT/area.sh());
+        if(!area.inside(x,y))throw new AssertionError("point "+pos+" out of frame "+x+" "+y+" "+area);
+        mouse(mc,x,y);
+    }
+    private static String gameField(String owner,String intermediary,String descriptor){
+        return net.fabricmc.loader.api.FabricLoader.getInstance().getMappingResolver()
+                .mapFieldName("intermediary","net.minecraft."+owner,intermediary,descriptor);
+    }
     private void mouse(MinecraftClient mc,double x,double y)throws Exception{
-        var xf=Mouse.class.getDeclaredField("x");xf.setAccessible(true);
-        var yf=Mouse.class.getDeclaredField("y");yf.setAccessible(true);
+        var xf=Mouse.class.getDeclaredField(gameField("class_312","field_1795","D"));xf.setAccessible(true);
+        var yf=Mouse.class.getDeclaredField(gameField("class_312","field_1794","D"));yf.setAccessible(true);
         xf.setDouble(mc.mouse,x*mc.getWindow().getWidth()/mc.getWindow().getScaledWidth());
         yf.setDouble(mc.mouse,y*mc.getWindow().getHeight()/mc.getWindow().getScaledHeight());
     }

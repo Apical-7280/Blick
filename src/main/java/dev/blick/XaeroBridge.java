@@ -16,6 +16,7 @@ final class XaeroBridge {
     private record Visible(String name,BlockPos center,Map<BlockPos,Integer> cells,long expires) {}
     private final Map<UUID,Visible> patches=new HashMap<>();
     private final MapGesture gesture=new MapGesture();
+    private PicturePointer picture;
     private final Screen screen;
     private final Field x,y,z,dimension,cameraX,cameraZ,scale;
     private UUID preview, candidate;
@@ -71,7 +72,10 @@ final class XaeroBridge {
             ctx.getMatrices().push();
             ctx.getMatrices().translate(0,0,990);
             UUID underMouse=drawShared(mc,ctx);
-            if(!gesture.active()) updatePreview(mc,underMouse);
+            boolean overPicture=picture!=null && picture.inside(mx,my);
+            boolean hoverAllowed=gesture.allowHover(mx,my);
+            if(!gesture.active())updatePreview(mc,overPicture?preview:hoverAllowed?underMouse:null);
+            if(overPicture)hovered=null;
             drawPreview(mc,ctx);
             if(hovered!=null && !gesture.active())
                 ctx.drawCenteredTextWithShadow(mc.textRenderer,BlickClient.signal.getBoundKeyLocalizedText().getString()
@@ -82,7 +86,7 @@ final class XaeroBridge {
         ScreenKeyboardEvents.allowKeyPress(screen).register((s,key,scan,mods)->{
             if(key==GLFW.GLFW_KEY_ESCAPE && gesture.active()) { gesture.cancel(); return false; }
             if(!BlickClient.signal.matchesKey(key,scan))return true;
-            gesture.begin(hovered,mx,my);return false;
+            gesture.begin(picture,hovered,mx,my);return false;
         });
         ScreenKeyboardEvents.allowKeyRelease(screen).register((s,key,scan,mods)->{
             if(!BlickClient.signal.matchesKey(key,scan))return true;
@@ -90,7 +94,7 @@ final class XaeroBridge {
         });
         ScreenMouseEvents.allowMouseClick(screen).register((s,x,y,button)->{
             if(!BlickClient.signal.matchesMouse(button))return true;
-            gesture.begin(hovered,mx,my);return false;
+            gesture.begin(picture,hovered,mx,my);return false;
         });
         ScreenMouseEvents.allowMouseRelease(screen).register((s,x,y,button)->{
             if(!BlickClient.signal.matchesMouse(button))return true;
@@ -103,7 +107,7 @@ final class XaeroBridge {
     }
     private void clearPreview(MinecraftClient mc) {
         if(preview!=null && mc.player!=null) LiveView.preview(mc,null);
-        preview=candidate=null;
+        preview=candidate=null;picture=null;
     }
     private void updatePreview(MinecraftClient mc,UUID next) {
         long now=Util.getMeasuringTimeMs();
@@ -112,13 +116,14 @@ final class XaeroBridge {
             since=now;
         }
         // Delay subscription while panning across markers. Ignore brief gaps between map samples.
-        if(!Objects.equals(preview,next) && now-since>=(next==null?250:120)) {
+        if(!Objects.equals(preview,next) && now-since>=(next==null?650:120)) {
             previewOnRight=mx<screen.width/2;
             preview=next;
             LiveView.preview(mc,next);
         }
     }
     private void drawPreview(MinecraftClient mc,net.minecraft.client.gui.DrawContext ctx) {
+        picture=null;
         Visible patch=patches.get(preview);
         if(patch==null || mc.player==null)return;
         int w=Math.min(160,screen.width/3), h=w*9/16;
@@ -132,7 +137,7 @@ final class XaeroBridge {
         int end=x+w-5-font.getWidth(distance);
         ctx.drawTextWithShadow(font,font.trimToWidth(patch.name,end-x-24),x+19,y-14,WHITE);
         ctx.drawTextWithShadow(font,distance,end,y-14,ACCENT);
-        LiveView.drawPreview(ctx,x,y,w,h);
+        picture=LiveView.drawPreview(ctx,x,y,w,h,mx,my,gesture.active());
         corners(ctx,x-1,y-1,w+2,h+2,7,ACCENT);
         if(!LiveView.fresh())ctx.drawCenteredTextWithShadow(font,"连接中…",x+w/2,y+h/2-4,MUTED);
         ctx.getMatrices().pop();
