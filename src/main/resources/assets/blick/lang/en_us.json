@@ -26,5 +26,8 @@
   "key.blick.assist": "Hold to view injured teammate",
   "key.blick.reply": "Reply to ping / Shift for on my way",
   "key.blick.settings": "Team settings",
-  "subtitles.blick.reply": "Teammate replies to ping"
+  "subtitles.blick.reply": "Teammate replies to ping",
+  "key.blick.swap": "Swap main view and inset",
+  "key.blick.zoom_in": "Zoom in while watching",
+  "key.blick.zoom_out": "Zoom out while watching"
 }

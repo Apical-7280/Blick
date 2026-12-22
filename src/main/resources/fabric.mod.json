@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "blick",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "name": "Blick · 同屏战术",
   "description": "Shared sightlines, tactical pings and overhead emotes",
   "environment": "*",

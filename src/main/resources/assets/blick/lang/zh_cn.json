@@ -26,5 +26,8 @@
   "key.blick.assist": "按住临时查看受伤队友",
   "key.blick.reply": "回应最近信号 / 按住 Shift 表示正赶来",
   "key.blick.settings": "打开协作设置",
-  "subtitles.blick.reply": "队友回应了信号"
+  "subtitles.blick.reply": "队友回应了信号",
+  "key.blick.swap": "观察时交换主画面和小窗",
+  "key.blick.zoom_in": "观察时拉近镜头",
+  "key.blick.zoom_out": "观察时拉远镜头"
 }
