@@ -25,6 +25,9 @@ import net.minecraft.world.level.LevelInfo;
 public final class Smoke implements ClientModInitializer {
     private final boolean host="Host".equals(System.getProperty("blick.smoke.role"));
     private final Path dir=Path.of(System.getProperty("blick.smoke.dir"));
+    private final ReconnectProbe reconnect="reconnect".equals(System.getProperty("blick.smoke.bench"))
+            ?new ReconnectProbe(host,dir):null;
+    private final PerfProbe benchmark=reconnect==null?PerfProbe.create(host):null;
     private int phase,ticks,hurtStep;
     private final boolean third=Boolean.getBoolean("blick.smoke.third");
     private final boolean scout="Scout".equals(System.getProperty("blick.smoke.role"));
@@ -157,7 +160,9 @@ public final class Smoke implements ClientModInitializer {
                 catch(java.io.IOException problem){throw new IllegalStateException(problem);}
             }
         }
-        net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((ctx,delta)->observeFrames());
+        net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((ctx,delta)->{
+            if(benchmark!=null)benchmark.frame();else observeFrames();
+        });
         ClientTickEvents.END_CLIENT_TICK.register(mc->{
             if(done)return;
             try {capture(mc);step(mc);} catch(Throwable ex){ex.printStackTrace();mark("FAIL-"+(host?"host":"guest"),ex.toString());done=true;mc.scheduleStop();}
@@ -167,24 +172,50 @@ public final class Smoke implements ClientModInitializer {
     private static void holdView(MinecraftClient mc,boolean down){
         for(var key:mc.options.allKeys)if(key.getTranslationKey().equals("key.blick.observe"))key.setPressed(down);
     }
+    // A hidden GLFW window never receives the focus event that normally locks the
+    // game cursor. Reproduce only that client event before holding the attack key.
+    private boolean startDig(MinecraftClient mc){
+        if(hidden && !mc.mouse.isCursorLocked()){
+            boolean focused=mc.isWindowFocused();
+            mc.onWindowFocusChanged(true);
+            try{mc.mouse.lockCursor();}finally{mc.onWindowFocusChanged(focused);}
+            holdView(mc,true);
+            // Vanilla guards against accidental attacks on focus. Allow a released
+            // input tick to clear that guard before the simulated mouse press.
+            mc.options.attackKey.setPressed(false);
+            return false;
+        }
+        if(!mc.mouse.isCursorLocked())throw new AssertionError("Cannot hold attack with an unlocked cursor");
+        mc.options.attackKey.setPressed(true);
+        return true;
+    }
     private void sharedView(MinecraftClient mc)throws Exception{
         if(!third || !has("dual-start"))return;
         if(!scout){
             if(peerStage==0){
-                Feedback.orbitRate=20;OrbitPass.offer();
-                mark("dual-ready","20 fps");peerStage=1;
+                Feedback.orbitRate=60;OrbitPass.offer();
+                mark("dual-ready","60 fps");peerStage=1;
             }else if(peerStage==1 && has("dual-close")){
                 Feedback.orbitRate=0;OrbitPass.offer();peerStage=2;
             }else if(peerStage==2 && has("dual-open")){
-                Feedback.orbitRate=20;OrbitPass.offer();
-                mark("dual-reopened","20 fps");peerStage=3;
+                Feedback.orbitRate=60;OrbitPass.offer();
+                mark("dual-reopened","60 fps");peerStage=3;
             }
             return;
         }
         if(peerStage==0 && has("dual-ready")){
             var entry=mc.getNetworkHandler().getPlayerList().stream().filter(e->e.getProfile().getName().equals("Guest")).findFirst();
             if(entry.isEmpty() || !Party.allowed(mc,entry.get().getProfile().getId()))return;
-            LiveView.selected=entry.get().getProfile().getId();holdView(mc,true);peerStage=1;stepAt=ticks;
+            Feedback.bandwidth=4;
+            LiveView.selected=entry.get().getProfile().getId();holdView(mc,true);peerStage=5;stepAt=ticks;
+        }else if(peerStage==5 && LiveView.fresh() && ticks-stepAt>36){
+            if(LiveView.streamWidth()!=384)throw new AssertionError("Shared FPP exceeded Scout's network setting");
+            mark("dual-metered",LiveView.stats());peerStage=6;
+        }else if(peerStage==6 && has("dual-shared")){
+            Feedback.bandwidth=0;mark("dual-unlimited","restore full quality");peerStage=7;
+        }else if(peerStage==7 && has("dual-orbit")){
+            if(LiveView.streamWidth()!=640)throw new AssertionError("Scout resolution did not recover");
+            peerStage=1;stepAt=ticks;
         }else if(peerStage==1 && LiveView.fresh() && ticks-stepAt>20 && !LiveView.transitioning()){
             if(LiveView.remoteEye.x<3990 || Math.abs(LiveView.remoteEye.z-.5)>.3 || Math.abs(LiveView.remoteFov-66)<.02)throw new AssertionError("orbit crossed into FPP");
             shot(mc,"scout-fpp");mark("dual-fpp","simultaneous regular stream");
@@ -232,16 +263,22 @@ public final class Smoke implements ClientModInitializer {
             mc.player.setPitch(32);mark("post-removed","real break");buildStage++;
         }
     }
+    private boolean hidden;
     private void step(MinecraftClient mc) throws Exception {
+        if(!hidden && Boolean.getBoolean("blick.smoke.hidden")){
+            org.lwjgl.glfw.GLFW.glfwHideWindow(mc.getWindow().getHandle());hidden=true;
+        }
         if(System.currentTimeMillis()>deadline)throw new AssertionError("Timed out in phase "+phase);
         if(has("FAIL-guest")||has("FAIL-host")||has("finished")){done=true;mc.scheduleStop();return;}
         mc.options.pauseOnLostFocus=false;
-        mc.options.getMaxFps().setValue(60);
+        mc.options.getMaxFps().setValue(reconnect!=null?160:benchmark==null?60:benchmark.fps);
+        if((benchmark!=null || reconnect!=null) && mc.options.getEnableVsync().getValue())mc.options.getEnableVsync().setValue(false);
         if(!started && mc.getOverlay()==null && mc.currentScreen!=null){
             if(!host && (!has("port") || scout && !has("invite")))return;
             started=true;
             mc.options.tutorialStep=net.minecraft.client.tutorial.TutorialStep.NONE;
-            mc.options.getViewDistance().setValue(4);mc.options.getSimulationDistance().setValue(5);
+            mc.options.getViewDistance().setValue(Boolean.getBoolean("blick.smoke.hd")?10:4);
+            mc.options.getSimulationDistance().setValue(5);
             if(host) {
                 var info=new LevelInfo("Blick QA",GameMode.CREATIVE,false,Difficulty.PEACEFUL,true,new GameRules(),DataConfiguration.SAFE_MODE);
                 mc.createIntegratedServerLoader().createAndStart("smoke-"+System.currentTimeMillis(),info,new GeneratorOptions(42L,false,false),
@@ -253,8 +290,10 @@ public final class Smoke implements ClientModInitializer {
         }
         String screen=mc.currentScreen==null?"world":mc.currentScreen.getClass().getSimpleName();
         if(!screen.equals(lastScreen)){System.out.println("[Blick test] "+screen);lastScreen=screen;}
+        if(reconnect!=null && (!host || phase>0)){reconnect.tick(mc);return;}
         if(mc.player==null || mc.world==null)return;
         if(mc.currentScreen instanceof GameMenuScreen)mc.setScreen(null);
+        if(benchmark!=null && (!host || phase>0)){benchmark.tick(mc,dir);return;}
         if(host && phase==9 && begin>0)checkHealth(mc);
         if(host && phase==43 && LiveView.transitioning()){
             if(BlickClient.target(mc)!=null)throw new AssertionError("stale aim");
@@ -557,7 +596,7 @@ public final class Smoke implements ClientModInitializer {
         }
         if(phase==9 && frames>0 && net.minecraft.util.Util.getMeasuringTimeMs()-begin>5100 && LiveView.fresh() && LiveView.remoteHit!=null){
             double fps=(frames-1)*1000.0/(net.minecraft.util.Util.getMeasuringTimeMs()-begin);
-            if(maxYaw-minYaw<5 || frames<15)throw new AssertionError("remote motion missing");
+            if(maxYaw-minYaw<5 || fps<25 || fps>63)throw new AssertionError("remote motion missing "+fps);
             mark("stream",String.format(java.util.Locale.ROOT,"%d frames, %.1f fps, %d ms mean request to display",frames,fps,totalLatency/frames));
             if(!LiveView.insetActive() || mc.world.getBlockState(first).isAir())throw new AssertionError("inset/body missing");
             shot(mc,"remote");press(mc,342,true);
@@ -597,16 +636,18 @@ public final class Smoke implements ClientModInitializer {
             var hit=block(mc);
             if(!hit.getBlockPos().equals(first) || !mc.player.getMainHandStack().isOf(Items.WOODEN_PICKAXE))
                 throw new AssertionError("wrong ore / pick for concurrent dig");
-            mc.options.attackKey.setPressed(true);
+            if(!startDig(mc))return;
             if(!mc.interactionManager.attackBlock(first,hit.getSide()))throw new AssertionError("cannot mine ore");
             concurrentStart=ticks;
         }
-        if(phase==151 && has("source-built") && LiveView.fresh()){
+        if(phase==151 && concurrentStart!=0 && has("source-built") && LiveView.fresh()){
             stepAt=ticks;phase=152;return;
         }
         if(phase==152){
             if(ticks-concurrentStart>110 || Lens.swapped || !RemoteOrbit.active())
-                throw new AssertionError("lost simultaneous gameplay, stage "+BodyStatus.stage(mc));
+                throw new AssertionError("lost simultaneous gameplay, stage "+BodyStatus.stage(mc)
+                        +" locked="+mc.mouse.isCursorLocked()+" held="+mc.options.attackKey.isPressed()
+                        +" orbit="+RemoteOrbit.active()+" swapped="+Lens.swapped);
             if(ticks-stepAt>=4 && LiveView.fresh() && BodyStatus.stage(mc)>=5 && !has("watch-build.png")){
                 shot(mc,"watch-build");
                 int change=goldPixels("watch-build")-goldPixels("pre-build");
@@ -681,9 +722,11 @@ public final class Smoke implements ClientModInitializer {
                     targetFloor.put(pos,world.getBlockState(pos));world.setBlockState(pos,Blocks.LIME_CONCRETE.getDefaultState());
                 }
             });
+            Feedback.bandwidth=4;
             phase=108;stepAt=ticks;return;
         }
         if(phase==108 && ticks-stepAt>=22 && LiveView.fresh()){
+            if(LiveView.streamWidth()!=384)throw new AssertionError("compact profile did not apply");
             shot(mc,"orbit-calibration");
             var pic=javax.imageio.ImageIO.read(dir.resolve("orbit-calibration.png").toFile());
             int matches=0;
@@ -706,18 +749,22 @@ public final class Smoke implements ClientModInitializer {
             shot(mc,"orbit-pointer");
             if(BlickClient.pings.stream().noneMatch(p->p.type()==8 && p.pos().equals(new BlockPos(4001,71,0))))
                 throw new AssertionError("off-center orbit pick "+BlickClient.pings);
-            mark("pointer-orbit","off-center 4001 71 0");
+            mark("pointer-orbit","off-center 4001 71 0 on 384x216");
+            Feedback.bandwidth=8;
             BlickClient.pings.clear();
             press(mc,342,false);
             for(var key:mc.options.allKeys)if(key.getTranslationKey().equals("key.blick.observe"))key.setPressed(true);
             stepAt=ticks;phase=104;return;
         }
         if(phase==104 && ticks-stepAt>=10 && LiveView.fresh()){
+            if(LiveView.streamWidth()!=480)throw new AssertionError("medium profile did not apply");
             if(!RemoteOrbit.active() || !block(mc).getBlockPos().equals(first))throw new AssertionError("lost orbit or local hit");
             press(mc,71,true);press(mc,71,false);
             stepAt=ticks;phase=105;return;
         }
         if(phase==105 && ticks-stepAt>=10 && BlickClient.pings.stream().anyMatch(p->p.pos().getX()>3990 && p.type()==8)){
+            Feedback.bandwidth=0;
+            mark("resizing","full to 384x216 off-axis pick to 480x270 center ping to full");
             shot(mc,"orbit-aim");BlickClient.pings.clear();
             press(mc,342,true);stepAt=ticks;phase=106;return;
         }
@@ -772,7 +819,7 @@ public final class Smoke implements ClientModInitializer {
             var hit=block(mc);
             if(!hit.getBlockPos().equals(second))throw new AssertionError("wrong second block");
             if(Feedback.bodyMode!=1)throw new AssertionError("expected alert only as default");
-            mc.options.attackKey.setPressed(true);
+            if(!startDig(mc))return;
             if(!mc.interactionManager.attackBlock(second,hit.getSide()))throw new AssertionError("start survival digging");
             stepAt=ticks;phase=181;return;
         }
@@ -1133,9 +1180,14 @@ public final class Smoke implements ClientModInitializer {
             var ui=new BlickSettings();mc.setScreen(ui);ui.keyPressed(67,0,0);ui.keyPressed(263,0,0);
             ui.keyPressed(265,0,0);ui.keyPressed(263,0,0);
             ui.keyPressed(256,0,0);
-            if(Feedback.orbitRate!=10 || Feedback.bodyMode!=1)throw new AssertionError("did not cancel camera preferences");
+            if(Feedback.streamRate!=60 || Feedback.orbitRate!=60 || Feedback.bodyMode!=1)
+                throw new AssertionError("did not cancel camera preferences");
             ui=new BlickSettings();mc.setScreen(ui);ui.keyPressed(67,0,0);
-            ui.keyPressed(262,0,0);ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);
+            // Select high refresh for both sources, leave bandwidth automatic and enable metrics.
+            ui.keyPressed(262,0,0);ui.keyPressed(262,0,0);
+            ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);ui.keyPressed(262,0,0);
+            ui.keyPressed(264,0,0);
+            ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);
             ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);
             ui.keyPressed(264,0,0);ui.keyPressed(262,0,0);
             phase=117;stepAt=ticks;return;
@@ -1191,11 +1243,12 @@ public final class Smoke implements ClientModInitializer {
                 throw new AssertionError("guide did not retain unsaved settings");
             mark("guide","4 pages, click and G practice on second wheel page, no guest ping, original type preserved");
             mc.currentScreen.keyPressed(257,0,0);
-            if(Feedback.orbitRate!=20 || Feedback.speed!=2 || !Feedback.stats || Feedback.bodyMode!=2 ||
+            if(Feedback.streamRate!=120 || Feedback.orbitRate!=120 || Feedback.speed!=2 || !Feedback.stats || Feedback.bodyMode!=2 ||
                 !Files.readString(Emotes.DIR.resolveSibling("feedback.properties")).contains("bodyMode=2") ||
-                !Files.readString(Emotes.DIR.resolveSibling("feedback.properties")).contains("orbitRate=20"))
+                !Files.readString(Emotes.DIR.resolveSibling("feedback.properties")).contains("streamRate=120") ||
+                !Files.readString(Emotes.DIR.resolveSibling("feedback.properties")).contains("orbitRate=120"))
                 throw new AssertionError("camera settings not applied");
-            mark("camera-settings","Esc cancel, 20 fps, responsive camera, metrics and damage swap saved");
+            mark("camera-settings","Esc cancel, 120 fps, responsive camera, metrics and damage swap saved");
             phase=40;stepAt=ticks;return;
         }
         if(phase==40 && mc.currentScreen==null && ticks-stepAt>=5){
@@ -1216,7 +1269,17 @@ public final class Smoke implements ClientModInitializer {
             stepAt=ticks;phase=21;return;
         }
         if(phase==21 && ticks-stepAt>=35){
-            if(!LiveView.fresh() || LiveView.remoteEye.x<3990)throw new AssertionError("Xaero hover missing remote preview");
+            if(!LiveView.fresh() || LiveView.remoteEye.x<3990){
+                shot(mc,"xaero-missing");
+                var current=XaeroBridge.class.getDeclaredField("current");current.setAccessible(true);
+                Object bridge=current.get(null);
+                StringBuilder status=new StringBuilder("Xaero hover missing remote preview");
+                if(bridge!=null)for(String key:new String[]{"preview","candidate","hovered","mx","my"}){
+                    var v=XaeroBridge.class.getDeclaredField(key);v.setAccessible(true);
+                    status.append(" ").append(key).append("=").append(v.get(bridge));
+                }
+                throw new AssertionError(status+" frame="+LiveView.received+" width="+LiveView.streamWidth());
+            }
             shot(mc,"xaero");
             var f=XaeroBridge.class.getDeclaredField("current");f.setAccessible(true);
             var hover=XaeroBridge.class.getDeclaredField("hovered");hover.setAccessible(true);
@@ -1261,7 +1324,16 @@ public final class Smoke implements ClientModInitializer {
         }
         if(phase==42 && Party.allowed(mc,scoutId) && LiveView.fresh() && ticks-stepAt>35 && LiveView.remoteEye.x>3990){
             shot(mc,"team");
-            mark("dual-start","request independent cameras");
+            mark("dual-start","ordinary FPP, Host unrestricted and Scout on 4 Mb/s");
+            stepAt=ticks;phase=119;return;
+        }
+        if(phase==119 && has("dual-metered") && LiveView.fresh()){
+            if(LiveView.streamWidth()!=384)throw new AssertionError("Different FPP profiles were not coalesced");
+            mark("dual-shared",LiveView.stats());stepAt=ticks;phase=118;return;
+        }
+        if(phase==118 && has("dual-unlimited") && ticks-stepAt>=32 && LiveView.fresh()){
+            if(LiveView.streamWidth()!=640)throw new AssertionError("Host resolution did not recover");
+            mark("dual-orbit",LiveView.stats());
             RemoteOrbit.set(mc,new OrbitPose(0,21,4.4f));stepAt=ticks;phase=120;return;
         }
         if(phase==120 && ticks-stepAt>=25 && has("dual-fpp") && LiveView.fresh() && !LiveView.transitioning()){
@@ -1300,8 +1372,8 @@ public final class Smoke implements ClientModInitializer {
         }
         if(phase==126 && ticks-stepAt>=80 && LiveView.fresh()){
             double fps=(orbitFrames-1)*1000.0/(net.minecraft.util.Util.getMeasuringTimeMs()-orbitStart);
-            if(!RemoteOrbit.active() || orbitFrames<24 || fps>21 || Math.abs(LiveView.remoteYaw+30)>1)
-                throw new AssertionError("20 fps profile "+fps+" frames="+orbitFrames+" "+RemoteOrbit.notice());
+            if(!RemoteOrbit.active() || fps<25 || fps>63 || Math.abs(LiveView.remoteYaw+30)>1)
+                throw new AssertionError("60 fps profile "+fps+" frames="+orbitFrames+" "+RemoteOrbit.notice());
             shot(mc,"orbit-fast");
             mark("orbit-fast",String.format(java.util.Locale.ROOT,"%d frames, %.1f fps, %d ms mean request to display",
                     orbitFrames,fps,orbitLatency/orbitFrames));

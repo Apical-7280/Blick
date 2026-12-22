@@ -5,7 +5,7 @@ plugins {
     id 'net.fabricmc.fabric-loom-remap' version '1.14.10'
 }
 group = 'dev.blick'
-version = '0.9.0'
+version = '0.10.0'
 repositories { mavenCentral() }
 dependencies {
     minecraft 'com.mojang:minecraft:1.20.1'
@@ -77,8 +77,15 @@ if (project.hasProperty('smoke') && project.hasProperty('productionSmoke')) {
             if (project.hasProperty("smokeXaero")) mods.from(files("build/xaero-test.jar","build/xaerolib-test.jar"))
             if (project.hasProperty("smokeMini")) mods.from(files("build/minimap-test.jar"))
             runDir = file("build/smoke/" + session + "/" + role)
-            programArgs.addAll('--username', role, '--width', '960', '--height', '540', '--version', '1.20.1', '--accessToken', '0')
-            jvmArgs.addAll('-Xmx1G', '-Dblick.smoke.record=' + project.hasProperty('smokeRecord'),
+            boolean hd=project.hasProperty('smokeHD')
+            programArgs.addAll('--username',role,'--width',hd?'1920':'960','--height',hd?'1080':'540',
+                '--version','1.20.1','--accessToken','0')
+            jvmArgs.addAll(hd?'-Xmx2G':'-Xmx1G','-Dblick.smoke.hd=' + hd,
+                '-Dblick.smoke.record=' + project.hasProperty('smokeRecord'),
+                '-Dblick.smoke.bench=' + (project.findProperty('smokeBench') ?: ''),
+                '-Dblick.smoke.maxfps=' + (project.findProperty('smokeMaxFps') ?: '120'),
+                '-Dblick.smoke.hidden=' + project.hasProperty('smokeHidden'),
+                '-Dblick.smoke.reverse=' + project.hasProperty('smokeReverse'),
                 '-Dblick.smoke.third=' + project.hasProperty('smokeThird'), '-Dblick.smoke.role=' + role,
                 '-Dblick.smoke.dir=' + output.absolutePath)
             doLast {

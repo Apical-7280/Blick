@@ -77,7 +77,8 @@ final class PictureMarks {
         if(axes==null)axes=FrameAxes.perspective(image.yaw(),image.pitch(),image.fov(),image.aspect());
         if(!axes.valid())return;
         queue.addFirst(new View(source,token,started,image.eye(),axes));
-        if(queue.size()>20)queue.removeLast();
+        // Retain all eligible 120 fps poses for the complete 750 ms pick window.
+        if(queue.size()>96)queue.removeLast();
     }
     static void tick(long now){
         recent.values().removeIf(queue->{

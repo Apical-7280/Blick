@@ -3,6 +3,7 @@ package dev.blick;
 import java.util.*;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.*;
 import net.fabricmc.fabric.api.client.rendering.v1.*;
@@ -30,6 +31,7 @@ public final class BlickClient implements ClientModInitializer {
     private static int held,emoteHeld;
     private static BlockPos pressedAt;
     private static boolean wasWatching;
+    private static boolean stopping;
     private static net.minecraft.client.world.ClientWorld lastWorld;
     record Ping(long seq,UUID owner,int type,BlockPos origin,String sender,long expires,Map<UUID,Integer> answers,UUID target) {
         BlockPos pos(){
@@ -95,7 +97,12 @@ public final class BlickClient implements ClientModInitializer {
             mc.execute(()->{if(mc.world!=null && mc.getNetworkHandler()==h && Party.allowed(mc,id)) Emotes.receive(id,data);});
         });
         ClientTickEvents.END_CLIENT_TICK.register(BlickClient::tick);
-        ClientPlayConnectionEvents.DISCONNECT.register((h,mc)->reset());
+        // The disconnect callback can arrive on Netty, including during shutdown.
+        // Textures, framebuffer objects and fences belong to the render thread.
+        ClientPlayConnectionEvents.DISCONNECT.register((h,mc)->mc.execute(()->{
+            if(!stopping && (mc.getNetworkHandler()==null || mc.getNetworkHandler()==h))reset();
+        }));
+        ClientLifecycleEvents.CLIENT_STOPPING.register(mc->{stopping=true;reset();});
         HudRenderCallback.EVENT.register(BlickClient::hud);
         WorldRenderEvents.AFTER_ENTITIES.register(Emotes::render);
         WorldRenderEvents.LAST.register(SignalBeacon::draw);
@@ -309,10 +316,11 @@ public final class BlickClient implements ClientModInitializer {
         HudBox badge=null,sharing=null;
         String stats=Feedback.stats && LiveView.remote(mc) && LiveView.fresh()?LiveView.stats():"";
         if(LiveView.watching!=null){
-            int bw=Math.max(mc.textRenderer.getWidth(name(mc,LiveView.watching))+92,mc.textRenderer.getWidth(stats)+14);
+            int baseWidth=mc.textRenderer.getWidth(name(mc,LiveView.watching))+92;
+            int bw=Math.max(baseWidth,mc.textRenderer.getWidth(stats)+14);
             badge=HudLayout.locate(HudLayout.Part.WATCH,w,h,bw,stats.isEmpty()?20:33,occupied);
             if(badge==null && !stats.isEmpty()){
-                stats="";badge=HudLayout.locate(HudLayout.Part.WATCH,w,h,bw,20,occupied);
+                stats="";badge=HudLayout.locate(HudLayout.Part.WATCH,w,h,baseWidth,20,occupied);
             }
             if(badge!=null)occupied.add(badge);
         }

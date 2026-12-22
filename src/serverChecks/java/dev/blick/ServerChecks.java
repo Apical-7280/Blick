@@ -84,6 +84,159 @@ public final class ServerChecks implements FabricGameTest {
         test.complete();
     }
     @GameTest(templateName=EMPTY_STRUCTURE)
+    public void renderScheduling(TestContext test){
+        for(int fps:new int[]{10,20,30,45,60,90,120}){
+            FrameClock clock=new FrameClock(1);
+            long now=0;
+            int issued=0;
+            while(now<10_000_000_000L){
+                if(clock.ready(fps,now)){clock.take(fps,now);issued++;}
+                now+=6_000_000+(issued%3)*480_000L;
+            }
+            test.assertTrue(Math.abs(issued-fps*10)<=1,"Clock drift "+fps+" fps, got "+issued);
+            now+=30_000_000_000L;
+            test.assertTrue(clock.ready(fps,now),"Failed to resume");
+            clock.take(fps,now);
+            test.assertTrue(!clock.ready(fps,now),"Replayed a pause");
+        }
+        var clock=new FrameClock(2);
+        int granted=0;
+        for(int i=0;i<10000;i++){
+            long at=i*100_000L;
+            if(clock.ready(120,at)){clock.take(120,at);granted++;}
+        }
+        test.assertTrue(granted>=120 && granted<=122,"Capture budget not enforced");
+        test.assertTrue(!clock.ready(0,1_000_000_000L) && !FrameClock.valid(10) && FrameClock.validOrbit(10)
+                && !FrameClock.valid(121) && !FrameClock.validOrbit(255),"Frame rate validation");
+        test.complete();
+    }
+    @GameTest(templateName=EMPTY_STRUCTURE)
+    public void requestWindow(TestContext test){
+        var window=new FrameWindow();
+        var session=new Object();
+        UUID source=UUID.randomUUID();
+        long generation=window.begin(session,source);
+        window.budget(60,0);
+        test.assertTrue(window.request(100) && !window.request(100) && window.request(116),"Duplicate tokens");
+        test.assertTrue(window.accept(new Object(),source,116,120,1000)<0
+                && window.accept(session,UUID.randomUUID(),116,120,1000)<0,"Foreign picture");
+        test.assertTrue(window.accept(session,source,116,123,12500)==generation
+                && window.accept(session,source,100,130,1000)<0,"Reordered picture");
+        test.assertTrue(window.tenthsMbps(124)==1 && window.tenthsMbps(1123)==0,"Traffic window");
+        for(int i=0;i<3;i++)test.assertTrue(window.request(1200+16*i),"Short startup window");
+        test.assertTrue(!window.request(1500) && window.request(2100),"Unbounded backlog");
+        test.assertTrue(window.budget(60,0)==StreamBudget.MIN,"No fallback after a timeout");
+        test.assertTrue(window.accept(session,source,2100,2900,100)<0,"Old frame");
+        window.request(3000);
+        long fresh=window.begin(session,source);
+        test.assertTrue(generation!=fresh && !window.request(3000)
+                && window.accept(session,source,3000,3001,1000)<0,"Frame from previous watch");
+        test.complete();
+    }
+    @GameTest(templateName=EMPTY_STRUCTURE)
+    public void limitedLink(TestContext test){
+        // Delayed, FIFO video only. Keep the real request, expiry and rate-control code.
+        record Arrival(long at,long token,int bytes){}
+        for(int rate:new int[]{60,120})for(int mbps:new int[]{1,2,5,32}){
+            var clock=new FrameClock(1);
+            var window=new FrameWindow();
+            Object connection=new Object();
+            UUID source=UUID.randomUUID();
+            long generation=window.begin(connection,source);
+            var queue=new java.util.ArrayDeque<Arrival>();
+            long free=0,shown=0,peak=0;
+            for(long t=1;t<=10500;t++){
+                while(!queue.isEmpty() && queue.getFirst().at()<=t){
+                    var frame=queue.removeFirst();
+                    if(window.accept(connection,source,frame.token(),t,frame.bytes())==generation && t>2500)shown++;
+                }
+                if(t%6!=0)continue;
+                int fps=window.cadence(rate,0);
+                if(!clock.ready(fps,t*1_000_000L) || !window.request(t))continue;
+                clock.take(fps,t*1_000_000L);
+                int bytes=window.budget(fps,0)*96/100;
+                free=Math.max(free,t*1000)+bytes*8L/mbps;
+                queue.add(new Arrival((free+999)/1000+70,t,bytes));
+                peak=Math.max(peak,queue.size());
+            }
+            String label=rate+" fps at "+mbps+" Mb/s";
+            test.assertTrue(peak<=StreamBudget.MAX_WINDOW,"Backlog at "+label);
+            test.assertTrue(shown>=8*Math.min(rate*9/10,mbps*22),"Stalled at "+label+" frames "+shown);
+        }
+        test.complete();
+    }
+    @GameTest(templateName=EMPTY_STRUCTURE)
+    public void streamQuality(TestContext test){
+        var control=new StreamBudget();
+        test.assertTrue(control.limit(60,0)==Wire.MAX_JPEG,"Default quality");
+        for(int i=0;i<120;i++)control.received(1000+i*33L,38,24000);
+        test.assertTrue(control.limit(60,0)==Wire.MAX_JPEG,"A slow PC should keep full quality");
+        for(int i=0;i<45;i++)control.received(4960+i*34L,45+9L*i,22000);
+        int low=control.limit(60,0);
+        test.assertTrue(low<14000 && low>=StreamBudget.MIN,"No reaction to a congested link");
+        for(int i=0;i<900;i++)control.received(6500+i*17L,40,10000);
+        test.assertTrue(control.limit(60,0)>low && control.limit(60,8)==16666,"Quality recovery and manual cap");
+        test.assertTrue(FrameSize.at(StreamBudget.MIN)==FrameSize.TINY
+                && FrameSize.at(StreamBudget.target(4,60))==FrameSize.SMALL
+                && FrameSize.at(StreamBudget.target(8,60))==FrameSize.MEDIUM
+                && FrameSize.at(StreamBudget.target(12,60))==FrameSize.FULL,"Budget to resolution");
+        test.assertTrue(!StreamBudget.valid(1) && !StreamBudget.valid(Wire.MAX_JPEG+1)
+                && StreamBudget.valid(0) && FrameSize.match(1024,1024)==null,"Invalid video sizes");
+        test.complete();
+    }
+    @GameTest(templateName=EMPTY_STRUCTURE)
+    public void displayPacing(TestContext test){
+        var pacer=new FramePacer();
+        // Render 4x as often as the stream. Incoming frames sometimes arrive together.
+        int shown=0,waiting=0,previous=-1,min=99,max=0;
+        for(int slot=0;slot<2400;slot++){
+            long time=slot*1_000_000_000L/240;
+            if(slot%4==0)waiting++;
+            if(pacer.ready(60,time) && waiting>0){
+                if(previous>0){min=Math.min(min,slot-previous);max=Math.max(max,slot-previous);}
+                pacer.shown(time,time);previous=slot;waiting--;shown++;
+            }
+        }
+        test.assertTrue(shown>=599 && min>=3 && max<=5,"Unexpected frame jitter "+shown+" "+min+".."+max);
+        pacer.reset();
+        for(int i=0;i<120;i++){
+            long time=i*16_700_000L;
+            test.assertTrue(pacer.ready(60,time),"A matching display must not wait for another frame");
+            pacer.shown(time,time);
+        }
+        test.assertTrue(pacer.ready(60,5_000_000_000L),"Pacer stalled after a long render");
+        test.complete();
+    }
+    @GameTest(templateName=EMPTY_STRUCTURE)
+    public void videoBuffers(TestContext test){
+        var encoder=new Jpeg.Encoder();
+        var decoder=new Jpeg.Decoder();
+        var src=java.nio.ByteBuffer.allocateDirect(FrameSize.FULL.bytes);
+        var dst=java.nio.ByteBuffer.allocateDirect(FrameSize.FULL.bytes);
+        try{
+            for(FrameSize size:new FrameSize[]{FrameSize.FULL,FrameSize.TINY,FrameSize.SMALL,FrameSize.MEDIUM,FrameSize.FULL}){
+                src.clear();
+                for(int i=0;i<size.bytes;i+=3)src.put((byte)25).put((byte)90).put((byte)234);
+                byte[] encoded=encoder.encode(src.flip(),size,Wire.MAX_JPEG);
+                test.assertTrue(encoded!=null && encoded.length<=Wire.MAX_JPEG,"JPEG size");
+                test.assertTrue(decoder.decode(encoded,dst)==size && dst.remaining()==size.bytes,"Dimensions changed");
+                test.assertTrue(Math.abs((dst.get(0)&255)-25)<5 && Math.abs((dst.get(1)&255)-90)<5
+                        && Math.abs((dst.get(2)&255)-234)<5,"BGR order changed");
+                test.assertTrue(decoder.decode(java.util.Arrays.copyOf(encoded,encoded.length-2),dst)==null,
+                        "Truncated JPEG");
+            }
+            var out=new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(384,217,5),"jpeg",out);
+            test.assertTrue(decoder.decode(out.toByteArray(),dst)==null,"Unsupported dimensions");
+            byte[] noise=new byte[FrameSize.FULL.bytes];
+            new java.util.Random(112233).nextBytes(noise);
+            byte[] noisy=encoder.encode(src.clear().put(noise).flip(),FrameSize.FULL,Wire.MAX_JPEG);
+            test.assertTrue(noisy!=null && noisy.length<=Wire.MAX_JPEG
+                    && decoder.decode(noisy,dst)==FrameSize.FULL,"Recovery on a complex frame");
+        }catch(java.io.IOException failure){throw new AssertionError(failure);}
+        test.complete();
+    }
+    @GameTest(templateName=EMPTY_STRUCTURE)
     public void cameraPackets(TestContext test){
         var data=PacketByteBufs.create();
         try{

@@ -95,7 +95,7 @@ clip("单击标记  ·  G 向右快划发送正在路上，Q 归位",[163,164,16
 clip("Xaero 世界地图  ·  悬停头像查看队友实况",[21,22])
 clip("Xaero 世界地图  ·  移入预览按 G 标记远处地形",[144,145])
 clip("两人同时观察  ·  各自转动镜头，互不干扰",[120,121])
-clip("开启 20 帧环绕  ·  左上角显示实测帧率和耗时",[126],skip=7)
+clip("开启 60 帧环绕  ·  左上角显示实测帧率、耗时和带宽",[126],skip=7)
 clip("保持 V  ·  切换到相隔 8000 格的另一名队友",[43])
 clip("队友生命垂危  ·  按住 R 临时查看",[44,45])
 clip("松开 R 返回原视角，换队后自动停止共享",[46,47])
@@ -106,7 +106,7 @@ clip("危急提醒期间按住 H  ·  自动定位队友并预览实况",[55,56]
 clip("按住左 Alt  ·  也能在小地图快速查看险情",[59])
 assert captions and all(p.is_file() for p in frames)
 metadata=src/f"{kind}-chapters.txt"
-chapters=[";FFMETADATA1","title=Blick 0.9.0 · 同屏战术"]
+chapters=[";FFMETADATA1","title=Blick 0.10.0 · 同屏战术"]
 for a,b,title in captions:
     chapters.extend(("[CHAPTER]",f"TIMEBASE=1/{fps}",f"START={a}",f"END={b}",f"title={title}"))
 metadata.write_text("\n".join(chapters)+"\n",encoding="utf-8")
@@ -121,7 +121,7 @@ for frame,cue in tracks:
 sf.write(src/f"{kind}-track.wav",np.clip(audio,-.95,.95),rate)
 filters=["pad=960:604:0:0:0x101c26","drawbox=x=0:y=540:w=960:h=2:color=0x78e9c2:t=fill"]
 font=r"fontfile='C\:/Windows/Fonts/msyhbd.ttc'"
-filters.append("drawtext="+font+":text='BLICK   0.9':x=24:y=564:fontsize=20:fontcolor=0x78e9c2")
+filters.append("drawtext="+font+":text='BLICK   0.10':x=24:y=564:fontsize=20:fontcolor=0x78e9c2")
 filters.append("drawbox=x=151:y=555:w=1:h=34:color=0x355565:t=fill")
 for idx,(a,b,text) in enumerate(captions,1):
     show=":enable='between(n,"+str(a)+","+str(b-1)+")'"
@@ -129,7 +129,7 @@ for idx,(a,b,text) in enumerate(captions,1):
     filters.append("drawbox=x=0:y=600:w="+str(round(960*idx/len(captions)))+":h=4:color=0x78e9c2:t=fill"+show)
     filters.append("drawtext="+font+":text='"+text+"':x=184:y=561:fontsize=22:fontcolor=0xeff8ff:enable='between(n,"+str(a)+","+str(b-1)+")'")
 ffmpeg=imageio_ffmpeg.get_ffmpeg_exe()
-movie=dest/f"Blick-0.9.0-{kind}.mp4"
+movie=dest/f"Blick-0.10.0-{kind}.mp4"
 graph=src/f"{kind}-filters.txt"
 graph.write_text(",".join(filters),encoding="utf-8")
 args=[ffmpeg,"-hide_banner","-loglevel","error","-y","-f","image2pipe","-vcodec","png",
@@ -150,5 +150,5 @@ if short:
     start,end,_=captions[1]
     at=next((i for i in range(start,end) if frames[i].read_bytes()==sample),start+(end-start)//2)
     subprocess.run([ffmpeg,"-v","error","-y","-ss",str(at/fps),"-i",str(movie),
-                    "-frames:v","1",str(dest/"Blick-0.9.0-preview.png")],check=True)
+                    "-frames:v","1",str(dest/"Blick-0.10.0-preview.png")],check=True)
 print(len(frames), "frames,", len(frames)/fps, "seconds,", len(tracks), "sound events,",len(captions),"chapters")

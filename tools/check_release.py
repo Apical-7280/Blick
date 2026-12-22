@@ -21,12 +21,14 @@ with ZipFile(jar) as j, ZipFile(demo) as z, ZipFile(sources) as s:
         if name.endswith(".class"):
             assert int.from_bytes(j.read(name)[6:8],"big")==61, name
     assert json.loads(j.read("fabric.mod.json"))["version"]==version
-    for cl in ["OrbitPass","OrbitPose","RemoteOrbit","CameraSettings","PartyRelay","GifEmote","SignalHud",
+    for cl in ["FrameClock","FrameWindow","FramePacer","StreamBudget","FramePipe","FrameSize","Jpeg","LiveView",
+               "OrbitPass","OrbitPose","RemoteOrbit","CameraSettings","PartyRelay","GifEmote","SignalHud",
                "SignalLayout","SignalBeacon","PictureMarks","PicturePointer","VideoRelay","EmotePicker","EmoteWheel",
                "Blick","BlickClient","BodyStatus","FieldGuide","SightView","HudLayout","InsetEditor","XaeroBridge","mixin/FramebufferMixin"]:
         assert f"dev/blick/{cl}.class" in j.namelist(), cl
     assert b"net/minecraft/class_310" in j.read("dev/blick/BlickClient.class")
-    assert not any(f.endswith(("Smoke.class","Pier.class","ServerChecks.class","GifChecks.class","HudChecks.class")) for f in j.namelist())
+    assert not any(f.endswith(("Smoke.class","Pier.class","ServerChecks.class","PerfProbe.class","ReconnectProbe.class","FrameFilm.class",
+                               "GifChecks.class","HudChecks.class")) for f in j.namelist())
     sounds=json.loads(j.read("assets/blick/sounds.json"))
     assert len(sounds)==16
     for sound in sounds:
@@ -38,7 +40,7 @@ with ZipFile(jar) as j, ZipFile(demo) as z, ZipFile(sources) as s:
         assert z.read(name)==(base/name).read_bytes()==s.read(name)
     for name in ("gradlew.bat","gradlew","gradle/wrapper/gradle-wrapper.jar","build.gradle","smoke.gradle",
                  "server-checks.gradle","src/serverChecks/java/dev/blick/ServerChecks.java",
-                 "tools/check_release.py","tools/record_demo.py",
+                 "tools/check_release.py","tools/check_performance.py","tools/record_demo.py","tools/compare_fps.py",
                  "src/smoke/java/dev/blick/Smoke.java","src/main/java/dev/blick/OrbitPass.java"):
         assert s.read(name)==(base/name).read_bytes()
     for name in s.namelist():
