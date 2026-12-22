@@ -24,7 +24,6 @@ import net.minecraft.client.util.InputUtil.Key;
 import net.minecraft.client.util.InputUtil.Type;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.network.PacketByteBuf;
-import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.Util;
 import net.minecraft.util.hit.BlockHitResult;
@@ -43,6 +42,8 @@ public final class BlickClient implements ClientModInitializer {
     private static KeyBinding nextEmote;
     static KeyBinding emote;
     static KeyBinding interact;
+    static KeyBinding assist;
+    private static UUID assisting;
     static KeyBinding signal;
     static KeyBinding quickMap;
     static int kind = 8;
@@ -57,6 +58,7 @@ public final class BlickClient implements ClientModInitializer {
     public void onInitializeClient() {
         boolean xaero = FabricLoader.getInstance().isModLoaded("xaeroworldmap");
         observe = key("observe", 86);
+        assist = key("assist", 82);
         cycle = key("cycle", xaero ? 91 : 93);
         map = key("map", xaero ? 74 : 77);
         signal = key("signal", 71);
@@ -66,6 +68,8 @@ public final class BlickClient implements ClientModInitializer {
         emote = key("emote", mini ? 75 : 66);
         nextEmote = key("choose_emote", 78);
         Emotes.reload();
+        Feedback.init();
+        AllyAlerts.init();
         LiveView.register();
         XaeroBridge.register();
         ClientPlayNetworking.registerGlobalReceiver(Wire.TILES, (mc, h, b, r) -> {
@@ -103,7 +107,7 @@ public final class BlickClient implements ClientModInitializer {
                     }
 
                     pings.add(new BlickClient.Ping(type, pos, name, Util.getMeasuringTimeMs() + 5500L));
-                    mc.player.playSound(SoundEvents.BLOCK_NOTE_BLOCK_PLING.value(), 0.7F, 0.7F + type * 0.07F);
+                    Feedback.ping(type);
                 }
             });
         });
@@ -125,6 +129,8 @@ public final class BlickClient implements ClientModInitializer {
 
     private static void reset() {
         LiveView.reset();
+        assisting = null;
+        AllyAlerts.clear();
         Emotes.clear();
         pings.clear();
         held = emoteHeld = 0;
@@ -167,6 +173,7 @@ public final class BlickClient implements ClientModInitializer {
             }
 
             LiveView.tick(mc);
+            AllyAlerts.tick(mc);
             Emotes.tick();
             pings.removeIf(p -> p.expires < Util.getMeasuringTimeMs());
             if (mc.currentScreen != null) {
@@ -174,8 +181,9 @@ public final class BlickClient implements ClientModInitializer {
                     mc.setScreen(null);
                 }
 
-                if (LiveView.watching != null && !(mc.currentScreen instanceof InsetEditor) && !observationKeyDown(mc)) {
+                if (LiveView.watching != null && !(mc.currentScreen instanceof InsetEditor) && !keyDown(mc, assisting == null ? observe : assist)) {
                     LiveView.watch(mc, null);
+                    assisting = null;
                     wasWatching = false;
                 }
 
@@ -185,13 +193,27 @@ public final class BlickClient implements ClientModInitializer {
                     List<UUID> list = roster(mc);
                     LiveView.selected = list.isEmpty() ? mc.player.getUuid() : list.get((list.indexOf(LiveView.selected) + 1) % list.size());
                     hint(mc, "观察目标 · " + name(mc, LiveView.selected));
-                    if (LiveView.watching != null) {
+                    if (assisting == null && LiveView.watching != null) {
                         LiveView.watch(mc, LiveView.selected);
                     }
                 }
 
-                boolean down = observe.isPressed();
-                if (down && !wasWatching) {
+                if (assist.wasPressed() && assist.isPressed()) {
+                    assisting = AllyAlerts.focus();
+                    if (assisting != null) {
+                        LiveView.watch(mc, assisting);
+                    } else {
+                        hint(mc, "当前没有可观察的受伤队友");
+                    }
+                }
+
+                if (assisting != null && (!assist.isPressed() || !assisting.equals(LiveView.watching) || AllyAlerts.down(assisting))) {
+                    assisting = null;
+                    wasWatching = false;
+                }
+
+                boolean down = observe.isPressed() || assisting != null;
+                if (assisting == null && down && !wasWatching) {
                     if (LiveView.selected == null || mc.getNetworkHandler().getPlayerListEntry(LiveView.selected) == null) {
                         LiveView.selected = roster(mc).stream().findFirst().orElse(mc.player.getUuid());
                     }
@@ -270,12 +292,17 @@ public final class BlickClient implements ClientModInitializer {
 
     static void resumeObservation(MinecraftClient mc) {
         if (LiveView.watching != null) {
-            observe.setPressed(observationKeyDown(mc));
+            observe.setPressed(keyDown(mc, observe));
+            if (assisting != null) {
+                assist.setPressed(keyDown(mc, assist));
+            }
         }
     }
 
     static boolean endObservation(MinecraftClient mc, int key, int scan, int button) {
-        if (button < 0 ? observe.matchesKey(key, scan) : observe.matchesMouse(button)) {
+        KeyBinding binding = assisting == null ? observe : assist;
+        if (button < 0 ? binding.matchesKey(key, scan) : binding.matchesMouse(button)) {
+            assisting = null;
             LiveView.watch(mc, null);
             wasWatching = false;
             return true;
@@ -284,14 +311,14 @@ public final class BlickClient implements ClientModInitializer {
         }
     }
 
-    private static boolean observationKeyDown(MinecraftClient mc) {
-        Key key = KeyBindingHelper.getBoundKeyOf(observe);
+    private static boolean keyDown(MinecraftClient mc, KeyBinding binding) {
+        Key key = KeyBindingHelper.getBoundKeyOf(binding);
         long window = mc.getWindow().getHandle();
 
         return switch (key.getCategory()) {
             case MOUSE -> GLFW.glfwGetMouseButton(window, key.getCode()) == 1;
             case KEYSYM -> key.getCode() >= 0 && InputUtil.isKeyPressed(window, key.getCode());
-            default -> observe.isPressed();
+            default -> binding.isPressed();
         };
     }
 
@@ -307,10 +334,10 @@ public final class BlickClient implements ClientModInitializer {
     }
 
     static BlockPos target(MinecraftClient mc) {
-        if (LiveView.remote(mc)) {
-            return LiveView.fresh() ? LiveView.remoteHit : null;
-        } else {
+        if (!LiveView.remote(mc)) {
             return aim(mc, mc.gameRenderer.getCamera());
+        } else {
+            return LiveView.fresh() && !LiveView.transitioning() ? LiveView.remoteHit : null;
         }
     }
 
@@ -389,7 +416,9 @@ public final class BlickClient implements ClientModInitializer {
                 occupied.add(new BlickClient.HudBox(inset.x() - 3, inset.y() - 3, inset.x() + inset.w() + 3, inset.y() + inset.h() + 19));
             }
 
-            for (int i = pings.size() - 1; i >= 0; i--) {
+            AllyAlerts.draw(ctx, mc, w, h, occupied);
+
+            for (int i = pings.size() - 1; i >= 0 && !LiveView.transitioning(); i--) {
                 BlickClient.Ping p = pings.get(i);
                 Vec3d d = Vec3d.ofCenter(p.pos).subtract(eye);
                 double depth = d.dotProduct(f);
@@ -455,6 +484,10 @@ public final class BlickClient implements ClientModInitializer {
                     status = "连接中";
                 }
 
+                if (LiveView.transitioning()) {
+                    status = "切换中";
+                }
+
                 int split = 31 + mc.textRenderer.getWidth(player);
                 ctx.getMatrices().push();
                 ctx.getMatrices().translate(badgeX, 0.0F, 0.0F);
@@ -477,7 +510,7 @@ public final class BlickClient implements ClientModInitializer {
         }
     }
 
-    private record HudBox(int left, int top, int right, int bottom) {
+    record HudBox(int left, int top, int right, int bottom) {
         boolean overlaps(int l, int t, int r, int b) {
             return l < this.right && r > this.left && t < this.bottom && b > this.top;
         }

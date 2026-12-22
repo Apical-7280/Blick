@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.text.Text;
@@ -35,7 +36,39 @@ final class InsetEditor extends Screen {
     }
 
     static InsetEditor.Box bounds(int w, int h) {
-        return layout.box(w, h);
+        InsetEditor.Box r = layout.box(w, h);
+        MiniProjection mini = MiniProjection.current();
+        if (mini == null || MinecraftClient.getInstance().currentScreen instanceof InsetEditor editor && editor.moving) {
+            return r;
+        }
+        int pad = mini.radius() + 9;
+        int left = mini.x() - pad;
+        int top = mini.y() - pad;
+        int right = mini.x() + pad;
+        int bottom = mini.y() + pad + 14;
+        if (r.x < right && r.x + r.w > left && r.y < bottom && r.y + r.h + 18 > top) {
+            InsetEditor.Box best = r;
+            int distance = Integer.MAX_VALUE;
+
+            for (InsetEditor.Box choice : new InsetEditor.Box[]{
+                new InsetEditor.Box(r.x, bottom, r.w, r.h),
+                new InsetEditor.Box(r.x, top - 18 - r.h, r.w, r.h),
+                new InsetEditor.Box(right, r.y, r.w, r.h),
+                new InsetEditor.Box(left - r.w, r.y, r.w, r.h)
+            }) {
+                if (choice.x >= 8 && choice.y >= 8 && choice.x + choice.w <= w - 8 && choice.y + choice.h <= h - 42) {
+                    int delta = Math.abs(choice.x - r.x) + Math.abs(choice.y - r.y);
+                    if (delta < distance) {
+                        distance = delta;
+                        best = choice;
+                    }
+                }
+            }
+
+            return best;
+        } else {
+            return r;
+        }
     }
 
     InsetEditor() {

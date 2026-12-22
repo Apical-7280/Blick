@@ -1,0 +1,92 @@
+{
+  "retreat": {
+    "subtitle": "subtitles.blick.retreat",
+    "sounds": [
+      "blick:retreat"
+    ]
+  },
+  "push": {
+    "subtitle": "subtitles.blick.push",
+    "sounds": [
+      "blick:push"
+    ]
+  },
+  "on_way": {
+    "subtitle": "subtitles.blick.on_way",
+    "sounds": [
+      "blick:on_way"
+    ]
+  },
+  "attack": {
+    "subtitle": "subtitles.blick.attack",
+    "sounds": [
+      "blick:attack"
+    ]
+  },
+  "assist": {
+    "subtitle": "subtitles.blick.assist",
+    "sounds": [
+      "blick:assist"
+    ]
+  },
+  "need_vision": {
+    "subtitle": "subtitles.blick.need_vision",
+    "sounds": [
+      "blick:need_vision"
+    ]
+  },
+  "missing": {
+    "subtitle": "subtitles.blick.missing",
+    "sounds": [
+      "blick:missing"
+    ]
+  },
+  "enemy_vision": {
+    "subtitle": "subtitles.blick.enemy_vision",
+    "sounds": [
+      "blick:enemy_vision"
+    ]
+  },
+  "mark": {
+    "subtitle": "subtitles.blick.mark",
+    "sounds": [
+      "blick:mark"
+    ]
+  },
+  "caution": {
+    "subtitle": "subtitles.blick.caution",
+    "sounds": [
+      "blick:caution"
+    ]
+  },
+  "hold": {
+    "subtitle": "subtitles.blick.hold",
+    "sounds": [
+      "blick:hold"
+    ]
+  },
+  "bait": {
+    "subtitle": "subtitles.blick.bait",
+    "sounds": [
+      "blick:bait"
+    ]
+  },
+  "clear": {
+    "subtitle": "subtitles.blick.clear",
+    "sounds": [
+      "blick:clear"
+    ]
+  },
+  "hurt": {
+    "subtitle": "subtitles.blick.hurt",
+    "sounds": [
+      "blick:hurt"
+    ]
+  },
+  "critical": {
+    "subtitle": "subtitles.blick.critical",
+    "sounds": [
+      "blick:critical"
+    ]
+  }
+}

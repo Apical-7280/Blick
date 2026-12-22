@@ -29,6 +29,7 @@ import net.minecraft.util.Identifier;
 import net.minecraft.util.Util;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.RaycastContext.FluidHandling;
@@ -62,7 +63,13 @@ public final class LiveView {
     private static final Executor encoder = worker("Blick JPEG encoder");
     private static final Executor decoder = worker("Blick JPEG decoder");
     private static NativeImageBackedTexture texture;
-    private static final Identifier FEED = new Identifier("blick", "live/frame");
+    private static final Identifier A = new Identifier("blick", "live/frame");
+    private static final Identifier B = new Identifier("blick", "live/alternate");
+    private static Identifier feed = A;
+    private static Identifier outgoing;
+    private static float outgoingAspect;
+    private static long switchAt;
+    private static long firstFrameAt;
 
     public static boolean isBroadcasting() {
         return casting;
@@ -131,13 +138,38 @@ public final class LiveView {
         }
     }
 
-    static void watch(MinecraftClient mc, UUID target) {
-        if (target != null || watching != null) {
-            watching = target;
-            if (target != null) {
-                clearFrame();
-            }
+    private static void releaseOutgoing() {
+        if (outgoing != null) {
+            MinecraftClient.getInstance().getTextureManager().destroyTexture(outgoing);
+        }
 
+        outgoing = null;
+    }
+
+    private static void beginSwitch() {
+        releaseOutgoing();
+        outgoing = feed;
+        outgoingAspect = remoteAspect;
+        switchAt = Util.getMeasuringTimeMs();
+        firstFrameAt = 0L;
+        feed = feed == A ? B : A;
+        texture = null;
+        remoteEye = null;
+        remoteHit = null;
+        received = 0L;
+    }
+
+    static boolean transitioning() {
+        return outgoing != null;
+    }
+
+    public static boolean reducedMotion() {
+        return Feedback.reducedMotion;
+    }
+
+    static void watch(MinecraftClient mc, UUID target) {
+        if (!Objects.equals(target, watching)) {
+            watching = target;
             panX = panZ = 0.0;
             syncSubscription(mc);
         }
@@ -146,7 +178,7 @@ public final class LiveView {
     static void syncSubscription(MinecraftClient mc) {
         UUID target = preview != null ? preview : (remote(mc) ? watching : null);
         if (target != null && !ClientPlayNetworking.canSend(Wire.DEMAND)) {
-            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.3");
+            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.4");
             watching = preview = target = null;
         }
 
@@ -154,7 +186,11 @@ public final class LiveView {
         if (!Objects.equals(subscription, target)) {
             requests.clear();
             generation++;
-            if (target != null || !LocalView.active()) {
+            if (target != null && subscription != null && preview == null && LocalView.active() && fresh() && !Feedback.reducedMotion) {
+                beginSwitch();
+            } else if (target == null && LocalView.active()) {
+                releaseOutgoing();
+            } else {
                 clearFrame();
             }
 
@@ -181,7 +217,7 @@ public final class LiveView {
         if (preview != null && fresh()) {
             int fw = Math.min(width, Math.round(height * remoteAspect));
             int fh = Math.min(height, Math.round(width / remoteAspect));
-            ctx.drawTexture(FEED, x + (width - fw) / 2, y + (height - fh) / 2, fw, fh, 0.0F, 0.0F, 640, 360, 640, 360);
+            ctx.drawTexture(feed, x + (width - fw) / 2, y + (height - fh) / 2, fw, fh, 0.0F, 0.0F, 640, 360, 640, 360);
             ctx.drawCenteredTextWithShadow(MinecraftClient.getInstance().textRenderer, "◇", x + width / 2, y + height / 2 - 4, -14239);
         }
     }
@@ -293,8 +329,9 @@ public final class LiveView {
 
     private static void upload(VideoFrame frame, long token, int[] rgb) {
         if (texture == null) {
+            firstFrameAt = Util.getMeasuringTimeMs();
             texture = new NativeImageBackedTexture(640, 360, false);
-            MinecraftClient.getInstance().getTextureManager().registerTexture(FEED, texture);
+            MinecraftClient.getInstance().getTextureManager().registerTexture(feed, texture);
         }
 
         NativeImage dest = texture.getImage();
@@ -338,14 +375,33 @@ public final class LiveView {
     }
 
     static void drawFeed(DrawContext ctx, MinecraftClient mc, int w, int h) {
+        long now = Util.getMeasuringTimeMs();
+        if (outgoing != null && now - switchAt >= 500L) {
+            releaseOutgoing();
+        }
+
         if (!fresh()) {
             ctx.fill(0, 0, w, h, -15194839);
+            if (outgoing != null) {
+                drawOutgoing(ctx, w, h, 1.0F - 0.5F * (float)(now - switchAt) / 500.0F);
+            }
+
             ctx.drawCenteredTextWithShadow(mc.textRenderer, "等待对方游戏画面…", w / 2, h / 2 - 22, 12311510);
         } else {
             int fw = Math.min(w, Math.round(h * remoteAspect));
             int fh = Math.min(h, Math.round(w / remoteAspect));
             ctx.fill(0, 0, w, h, -15722984);
-            ctx.drawTexture(FEED, (w - fw) / 2, (h - fh) / 2, fw, fh, 0.0F, 0.0F, 640, 360, 640, 360);
+            ctx.drawTexture(feed, (w - fw) / 2, (h - fh) / 2, fw, fh, 0.0F, 0.0F, 640, 360, 640, 360);
+            if (outgoing != null) {
+                float t = MathHelper.clamp((float)(now - firstFrameAt) / 180.0F, 0.0F, 1.0F);
+                if (t < 1.0F) {
+                    drawOutgoing(ctx, w, h, 1.0F - t * t * (3.0F - 2.0F * t));
+                    return;
+                }
+
+                releaseOutgoing();
+            }
+
             int cx = w / 2;
             int cy = h / 2;
 
@@ -357,12 +413,28 @@ public final class LiveView {
         }
     }
 
+    private static void drawOutgoing(DrawContext ctx, int w, int h, float opacity) {
+        int fw = Math.min(w, Math.round(h * outgoingAspect));
+        int fh = Math.min(h, Math.round(w / outgoingAspect));
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, opacity);
+
+        try {
+            ctx.drawTexture(outgoing, (w - fw) / 2, (h - fh) / 2, fw, fh, 0.0F, 0.0F, 640, 360, 640, 360);
+        } finally {
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+            RenderSystem.disableBlend();
+        }
+    }
+
     static void clearFrame() {
+        releaseOutgoing();
         remoteHit = null;
         remoteEye = null;
         received = 0L;
         if (texture != null) {
-            MinecraftClient.getInstance().getTextureManager().destroyTexture(FEED);
+            MinecraftClient.getInstance().getTextureManager().destroyTexture(feed);
             texture = null;
         }
     }

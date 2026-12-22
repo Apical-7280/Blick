@@ -123,6 +123,7 @@ public final class Blick implements ModInitializer {
             });
             updateBroadcasters(server);
             VideoRelay.tick(server, watching);
+            HealthRelay.tick(server);
             if (!mapReaders.isEmpty() && server.getTicks() >= nextMapTick) {
                 nextMapTick = server.getTicks() + 20;
 
@@ -136,6 +137,7 @@ public final class Blick implements ModInitializer {
             watching.remove(id);
             broadcasters.remove(id);
             mapReaders.remove(id);
+            HealthRelay.forget(id);
             lastSignal.remove(id);
             lastEmote.remove(id);
         });
@@ -144,6 +146,7 @@ public final class Blick implements ModInitializer {
             broadcasters.clear();
             mapReaders.clear();
             nextMapTick = 0;
+            HealthRelay.clear();
             VideoRelay.clear();
             lastSignal.clear();
             lastEmote.clear();

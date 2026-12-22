@@ -7,5 +7,21 @@
   "key.blick.emote": "Tap for emote / hold for wheel",
   "key.blick.choose_emote": "Import and select overhead emotes",
   "key.blick.quick_map": "Hold for tactical map and live preview",
-  "key.blick.interact": "Hold to use minimap or adjust body view"
+  "key.blick.interact": "Hold to use minimap or adjust body view",
+  "subtitles.blick.retreat": "Ping · Retreat",
+  "subtitles.blick.push": "Ping · Push",
+  "subtitles.blick.on_way": "Ping · On my way",
+  "subtitles.blick.attack": "Ping · All in",
+  "subtitles.blick.assist": "Ping · Assist me",
+  "subtitles.blick.need_vision": "Ping · Need vision",
+  "subtitles.blick.missing": "Ping · Missing",
+  "subtitles.blick.enemy_vision": "Ping · Enemy vision",
+  "subtitles.blick.mark": "Ping · Mark",
+  "subtitles.blick.caution": "Ping · Caution",
+  "subtitles.blick.hold": "Ping · Hold",
+  "subtitles.blick.bait": "Ping · Bait",
+  "subtitles.blick.clear": "Ping · Vision cleared",
+  "subtitles.blick.hurt": "Ally hurt",
+  "subtitles.blick.critical": "Ally critical",
+  "key.blick.assist": "Hold to view injured teammate"
 }

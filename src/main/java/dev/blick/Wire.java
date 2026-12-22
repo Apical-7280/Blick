@@ -11,6 +11,7 @@ public final class Wire {
     public static final Identifier EMOTE = id("emote");
     public static final Identifier MAP = id("map");
     public static final Identifier TILES = id("tiles");
+    static final Identifier HURT = id("hurt");
     static final Identifier DEMAND = id("demand");
     static final Identifier CAPTURE = id("capture");
     static final int WIDTH = 640;

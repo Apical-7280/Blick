@@ -7,5 +7,21 @@
   "key.blick.emote": "点按发送 / 长按表情轮盘",
   "key.blick.choose_emote": "导入和选择头顶表情",
   "key.blick.quick_map": "按住查看战术地图与队友实况",
-  "key.blick.interact": "按住操作小地图或调整本体小窗"
+  "key.blick.interact": "按住操作小地图或调整本体小窗",
+  "subtitles.blick.retreat": "信号 · 撤退",
+  "subtitles.blick.push": "信号 · 推进",
+  "subtitles.blick.on_way": "信号 · 正在路上",
+  "subtitles.blick.attack": "信号 · 全力进攻",
+  "subtitles.blick.assist": "信号 · 请求协助",
+  "subtitles.blick.need_vision": "信号 · 需要视野",
+  "subtitles.blick.missing": "信号 · 敌人消失",
+  "subtitles.blick.enemy_vision": "信号 · 敌方有视野",
+  "subtitles.blick.mark": "信号 · 标记",
+  "subtitles.blick.caution": "信号 · 谨慎",
+  "subtitles.blick.hold": "信号 · 按兵不动",
+  "subtitles.blick.bait": "信号 · 诱敌",
+  "subtitles.blick.clear": "信号 · 视野已清除",
+  "subtitles.blick.hurt": "队友受伤",
+  "subtitles.blick.critical": "队友生命垂危",
+  "key.blick.assist": "按住临时查看受伤队友"
 }

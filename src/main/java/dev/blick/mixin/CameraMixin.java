@@ -51,7 +51,7 @@ abstract class CameraMixin {
             }
 
             this.blick$world = world;
-            double smoothing = 1.0 - Math.exp(-12.0 * Math.min(0.2, Math.max(0.001, (now - this.blick$last) / 1.0E9)));
+            double smoothing = LiveView.reducedMotion() ? 1.0 : 1.0 - Math.exp(-12.0 * Math.min(0.2, Math.max(0.001, (now - this.blick$last) / 1.0E9)));
             this.blick$last = now;
             if (destination != null || this.blick$previous != null) {
                 if (this.blick$previous == null) {
