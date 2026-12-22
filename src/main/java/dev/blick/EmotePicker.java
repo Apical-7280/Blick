@@ -17,6 +17,13 @@ final class EmotePicker extends Screen {
     private final Map<Integer,String> errors=new HashMap<>();
     private final Map<Integer,Integer> counts=new HashMap<>();
     private int index=-1;
+    private final List<String> favorites=new java.util.ArrayList<>();
+    private boolean toggling;
+    private final java.util.Deque<Path> queue=new java.util.ArrayDeque<>();
+    private boolean converting;
+    private int succeeded,failed;
+    private String lastProblem="";
+    boolean importing(){return converting;}
     private String message="";
 
     EmotePicker() { super(Text.literal("头顶表情")); }
@@ -24,6 +31,7 @@ final class EmotePicker extends Screen {
     @Override protected void init() {
         if(index<0) {
             Emotes.reload();
+            favorites.addAll(Emotes.favorites());
             index=Emotes.selected();
         }
         loadStrip();
@@ -47,18 +55,63 @@ final class EmotePicker extends Screen {
         loadStrip();
     }
     private void apply() {
-        if(!previews.containsKey(index))return;
-        try { Emotes.select(index);close(); }
+        if(converting || !previews.containsKey(index))return;
+        try { Emotes.select(index,favorites);close(); }
         catch(IOException e) { message="无法保存，请检查配置目录"; }
+    }
+    private void favorite(int i){
+        if(!previews.containsKey(i))return;
+        String name=Emotes.name(i);
+        if(!favorites.remove(name)){
+            if(favorites.size()>=8){message="收藏已满，先移除一个表情";return;}
+            favorites.add(name);
+        }
+        message="收藏优先放在轮盘首页   ·   Enter 保存";
     }
     @Override public void filesDragged(List<Path> paths) {
         if(paths.isEmpty())return;
-        releaseTextures();
-        message="";
-        for(Path path:paths) {
-            try { index=Emotes.importPng(path); }
-            catch(IOException e) { message="导入失败 · "+e.getMessage();break; }
+        if(!converting){succeeded=failed=0;message=lastProblem="";}
+        for(Path file:paths){
+            if(queue.size()>=64){failed++;lastProblem="单批最多 64 个文件";continue;}
+            queue.addLast(file);
         }
+        if(!converting)nextFile();
+    }
+    private void store(Path file,GifEmote gif){
+        try{
+            index=Emotes.importImage(file,gif);
+            succeeded++;
+        }catch(IOException | RuntimeException e){
+            failed++;lastProblem=e instanceof IOException?e.getMessage():"无法读取图片";
+        }
+    }
+    private void nextFile(){
+        releaseTextures();
+        while(!queue.isEmpty()){
+            Path path=queue.removeFirst();
+            if(path.getFileName()!=null && path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".gif")){
+                converting=true;message="正在转换 GIF…   Esc 取消";
+                loadStrip();
+                var mc=client;
+                java.util.concurrent.CompletableFuture.supplyAsync(()->{
+                    try{return GifEmote.convert(path);}
+                    catch(IOException ex){throw new java.util.concurrent.CompletionException(ex);}
+                }).whenComplete((gif,error)->mc.execute(()->{
+                    if(mc.currentScreen!=this)return;
+                    converting=false;
+                    if(error==null)store(path,gif);
+                    else{
+                        failed++;
+                        lastProblem=error.getCause() instanceof IOException e?e.getMessage():"无法读取 GIF";
+                    }
+                    nextFile();
+                }));
+                return;
+            }
+            store(path,null);
+        }
+        message=failed==0?"已导入 "+succeeded+" 个   ·   按 Enter 选用":
+                "成功 "+succeeded+"   失败 "+failed+"   ·   "+lastProblem;
         loadStrip();
     }
     private void thumbnail(DrawContext c,int i,int x,int y,int size) {
@@ -73,6 +126,7 @@ final class EmotePicker extends Screen {
     }
     private int hit(double mx,double my) {
         int x=width/2,y=height/2;
+        if(mx>=x-109 && mx<x-36 && my>=y-62 && my<y-42)return -6;
         if(my>=y+6 && my<y+40) {
             if(mx>=left() && mx<left()+36*slots())return first()+(int)(mx-left())/36;
             if(mx>=x-116 && mx<x-92)return -2;
@@ -94,47 +148,65 @@ final class EmotePicker extends Screen {
         String count=(index+1)+" / "+Emotes.count();
         c.drawTextWithShadow(textRenderer,count,x+108-textRenderer.getWidth(count),y-91,ACCENT);
         thumbnail(c,index,x,y-43,48);
+        boolean starred=favorites.contains(Emotes.name(index));
+        int starColor=starred?GOLD:ACCENT;
+        c.fill(x-109,y-62,x-36,y-42,over==-6?LINE:starred?mix(PANEL,GOLD,.15f):SURFACE);
+        TacticalUi.star(c,x-100,y-52,starColor);
+        String action=starred?"F 取消收藏":"F 收藏";
+        c.drawTextWithShadow(textRenderer,action,x-92,y-56,starColor);
+        c.drawTextWithShadow(textRenderer,"轮盘  "+favorites.size()+" / 8",x-105,y-35,MUTED);
         int frames=counts.getOrDefault(index,1);
         if(frames>1){
             int active=Emotes.frame(net.minecraft.util.Util.getMeasuringTimeMs(),frames);
             c.drawTextWithShadow(textRenderer,"动态  "+frames+" 帧",x+40,y-54,ACCENT);
             for(int j=0;j<frames;j++)c.fill(x+40+j*8,y-38,x+46+j*8,y-35,j==active?ACCENT:LINE);
         }
-        c.drawCenteredTextWithShadow(textRenderer,textRenderer.trimToWidth(Emotes.name(index),216),x,y-11,WHITE);
+        c.drawCenteredTextWithShadow(textRenderer,textRenderer.trimToWidth(Emotes.caption(index),216),x,y-11,WHITE);
         for(int i=first();i<first()+slots();i++) {
             int pos=left()+18+(i-first())*36;
             c.fill(pos-16,y+7,pos+16,y+39,i==index?SELECTED:over==i?LINE:SURFACE);
             if(i==index)c.drawBorder(pos-16,y+7,32,32,ACCENT);
             thumbnail(c,i,pos,y+23,24);
+            if(favorites.contains(Emotes.name(i)))TacticalUi.star(c,pos+11,y+12,GOLD);
         }
         c.drawCenteredTextWithShadow(textRenderer,"<",x-104,y+19,over==-2?ACCENT:WHITE);
         c.drawCenteredTextWithShadow(textRenderer,">",x+104,y+19,over==-3?ACCENT:WHITE);
         String error=errors.getOrDefault(index,message);
-        String tip=error.isEmpty()?"拖入 PNG 导入   ·   滚轮或左右键切换":error;
-        c.drawCenteredTextWithShadow(textRenderer,textRenderer.trimToWidth(tip,224),x,y+48,error.isEmpty()?MUTED:GOLD);
+        String tip=error.isEmpty()?"拖入 PNG 或 GIF   ·   滚轮或左右键切换":error;
+        int ink=error.isEmpty()?MUTED:failed>0 || errors.containsKey(index)?GOLD:ACCENT;
+        c.drawCenteredTextWithShadow(textRenderer,textRenderer.trimToWidth(tip,224),x,y+48,ink);
         c.fill(x-108,y+66,x-10,y+89,over==-4?LINE:SURFACE);
-        c.fill(x,y+66,x+108,y+89,errors.containsKey(index)?LINE:over==-5?WHITE:ACCENT);
+        c.fill(x,y+66,x+108,y+89,converting || errors.containsKey(index)?LINE:over==-5?WHITE:ACCENT);
         c.drawCenteredTextWithShadow(textRenderer,"Esc  取消",x-59,y+73,WHITE);
-        String confirm="Enter  选用";
+        String confirm=converting?"转换中…":"Enter  选用";
         c.drawText(textRenderer,confirm,x+54-textRenderer.getWidth(confirm)/2,y+73,PANEL,false);
     }
     @Override public boolean mouseClicked(double x,double y,int button) {
-        if(button!=0)return false;
         int n=hit(x,y);
+        if(converting && n!=-4)return true;
+        if(button==1 && n>=0){favorite(n);return true;}
+        if(button!=0)return false;
         switch(n) {
             case -2 -> change(-1);
             case -3 -> change(1);
             case -4 -> close();
             case -5 -> apply();
+            case -6 -> favorite(index);
             default -> {if(n>=0)change(n-index);}
         }
         return true;
     }
     @Override public boolean mouseScrolled(double x,double y,double delta) {
-        change(delta>0?-1:1);return true;
+        if(!converting)change(delta>0?-1:1);return true;
+    }
+    @Override public boolean keyReleased(int key,int scan,int mods){
+        if(key==GLFW.GLFW_KEY_F)toggling=false;
+        return super.keyReleased(key,scan,mods);
     }
     @Override public boolean keyPressed(int key,int scan,int mods) {
+        if(converting && key!=GLFW.GLFW_KEY_ESCAPE)return true;
         switch(key) {
+            case GLFW.GLFW_KEY_F -> {if(!toggling)favorite(index);toggling=true;}
             case GLFW.GLFW_KEY_LEFT -> change(-1);
             case GLFW.GLFW_KEY_RIGHT -> change(1);
             case GLFW.GLFW_KEY_ENTER,GLFW.GLFW_KEY_KP_ENTER -> apply();

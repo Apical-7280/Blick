@@ -22,6 +22,7 @@ abstract class CameraMixin {
     @Inject(method="update", at=@At("TAIL"))
     private void blick$follow(BlockView world, Entity body, boolean third, boolean reverse, float delta, CallbackInfo ci) {
         var mc = MinecraftClient.getInstance();
+        if ((Object)this!=mc.gameRenderer.getCamera())return;
         LiveView.cameraFrame();
         if (LiveView.remote(mc)) { blick$previous=null; return; }
         Camera camera = (Camera)(Object)this;
@@ -30,7 +31,7 @@ abstract class CameraMixin {
         long now = System.nanoTime();
         if (world != blick$world || now-blick$last > 1_000_000_000L) blick$previous = null;
         blick$world = world;
-        double smoothing = LiveView.reducedMotion()?1:1 - Math.exp(-12 * Math.min(.2, Math.max(.001,(now-blick$last)/1e9)));
+        double smoothing = LiveView.reducedMotion()?1:1 - Math.exp(-12 * LiveView.motionRate() * Math.min(.2, Math.max(.001,(now-blick$last)/1e9)));
         blick$last = now;
         if (destination == null && blick$previous == null) return;
         if (blick$previous == null) {

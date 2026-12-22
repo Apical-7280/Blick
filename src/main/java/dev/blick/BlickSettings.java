@@ -22,16 +22,20 @@ final class BlickSettings extends Screen {
     private Theme theme=Feedback.theme;
     private int styleRow;
     private static final Theme[] STYLES=Theme.values();
+    private final CameraSettings camera=new CameraSettings();
 
     BlickSettings(){super(Text.literal("协作设置"));}
     @Override protected void init(){use(theme);x=(width-300)/2;y=(height-224)/2;}
     @Override public void removed(){use(Feedback.theme);}
+    private void guide(){dragging=false;client.setScreen(new FieldGuide(this,level,theme));}
     @Override public boolean shouldPause(){return false;}
     private void apply(){
+        camera.commit();
         Feedback.apply(client,scope,show,warn,focus,reduced,level,theme,beams);
         close();
     }
     private String hint(){
+        if(camera.active)return camera.hint();
         if(appearance)return switch(styleRow){
             case 0 -> "选择主题可即时预览，Esc 放弃本次更改。";
             case 1 -> "在方块落点显示立体光柱，关闭后仍有方向提示。";
@@ -47,6 +51,7 @@ final class BlickSettings extends Screen {
         };
     }
     private void change(int step){
+        if(camera.active){camera.change(step);return;}
         if(appearance){
             if(styleRow==0){theme=STYLES[Math.floorMod(theme.ordinal()+step,STYLES.length)];use(theme);}
             else if(styleRow==1)beams=!beams;
@@ -63,7 +68,7 @@ final class BlickSettings extends Screen {
         }
     }
     private int hovered(double mx,double my){
-        if(appearance)return -1;
+        if(appearance || camera.active)return -1;
         if(mx<x+9 || mx>=x+291 || my<y+32 || my>=y+176)return -1;
         return (int)(my-y-32)/24;
     }
@@ -75,10 +80,13 @@ final class BlickSettings extends Screen {
     @Override public boolean mouseClicked(double mx,double my,int button){
         if(button!=0)return false;
         if(my>=y+4 && my<y+24){
-            if(mx>=x+50 && mx<x+144){appearance=mx>=x+98;dragging=false;}
+            if(mx>=x+50 && mx<x+144){appearance=mx>=x+98;camera.active=false;dragging=false;}
             else if(mx>=x+146 && mx<x+194)client.setScreen(new HudLayout(this));
+            else if(mx>=x+194 && mx<x+240){camera.active=true;appearance=dragging=false;}
+            else if(mx>=x+242 && mx<x+291)guide();
             return true;
         }
+        if(camera.active && my>=y+32 && my<y+176){camera.click(mx-x,my-y);return true;}
         if(appearance && mx>=x+9 && mx<x+291 && my>=y+32 && my<y+176){
             if(my<y+118){
                 styleRow=0;theme=STYLES[(int)(mx-x-9)/94];use(theme);
@@ -109,7 +117,9 @@ final class BlickSettings extends Screen {
     }
     @Override public boolean keyPressed(int key,int scan,int mods){
         switch(key){
-            case GLFW_KEY_T -> {appearance=!appearance;dragging=false;}
+            case GLFW_KEY_SLASH -> guide();
+            case GLFW_KEY_T -> {appearance=!appearance;camera.active=dragging=false;}
+            case GLFW_KEY_C -> {camera.active=!camera.active;appearance=dragging=false;}
             case GLFW_KEY_L -> client.setScreen(new HudLayout(this));
             case GLFW_KEY_DOWN,GLFW_KEY_TAB -> move(hasShiftDown()?-1:1);
             case GLFW_KEY_UP -> move(-1);
@@ -121,7 +131,8 @@ final class BlickSettings extends Screen {
         return true;
     }
     private void move(int step){
-        if(appearance)styleRow=Math.floorMod(styleRow+step,3);
+        if(camera.active)camera.move(step);
+        else if(appearance)styleRow=Math.floorMod(styleRow+step,3);
         else row=Math.floorMod(row+step,6);
     }
     private void styleCards(DrawContext c,int mx,int my){
@@ -168,19 +179,20 @@ final class BlickSettings extends Screen {
         c.fill(x,y,x+300,y+224,PANEL);
         corners(c,x,y,300,224,8,ACCENT);
         c.drawTextWithShadow(textRenderer,"BLICK",x+13,y+11,ACCENT);
-        for(int i=0;i<3;i++){
+        for(int i=0;i<4;i++){
             int l=x+50+48*i;
-            boolean active=i==(appearance?1:0);
+            boolean active=i==(camera.active?3:appearance?1:0);
             boolean hot=mx>=l && mx<l+46 && my>=y+4 && my<y+24;
             c.fill(l,y+4,l+45,y+23,active?SELECTED:hot?LINE:SURFACE);
             if(active)c.fill(l,y+22,l+45,y+23,ACCENT);
-            c.drawCenteredTextWithShadow(textRenderer,i==0?"协作":i==1?"外观 T":"布局 L",l+22,y+9,active?ACCENT:WHITE);
+            c.drawCenteredTextWithShadow(textRenderer,i==0?"协作":i==1?"外观 T":i==2?"布局 L":"镜头 C",l+22,y+9,active?ACCENT:WHITE);
         }
-        String team=Party.team.isEmpty()?"未分队":Party.team;
-        String status=textRenderer.trimToWidth(team,36)+" · "+Party.size()+" 队友";
-        c.drawTextWithShadow(textRenderer,status,x+286-textRenderer.getWidth(status),y+10,MUTED);
+        boolean help=mx>=x+242 && mx<x+291 && my>=y+4 && my<y+24;
+        c.fill(x+242,y+4,x+291,y+23,help?LINE:SURFACE);
+        c.drawCenteredTextWithShadow(textRenderer,"操作 ?",x+266,y+9,help?WHITE:GOLD);
         c.fill(x+9,y+27,x+291,y+28,LINE);
-        if(appearance)styleCards(c,mx,my);
+        if(camera.active)camera.render(c,x,y,mx,my);
+        else if(appearance)styleCards(c,mx,my);
         else for(int i=0;i<6;i++){
             int top=y+32+i*24;
             boolean selected=row==i,disabled=i==3 && !warn;
@@ -206,7 +218,7 @@ final class BlickSettings extends Screen {
                 c.fill(p,top+8,p+7,top+14,on?PANEL:MUTED);
             }
         }
-        c.drawTextWithShadow(textRenderer,textRenderer.trimToWidth(hint(),282),x+11,y+181,!appearance && row==0 && scope==0?GOLD:MUTED);
+        c.drawTextWithShadow(textRenderer,textRenderer.trimToWidth(hint(),282),x+11,y+181,!camera.active && !appearance && row==0 && scope==0?GOLD:MUTED);
         boolean bottom=my>=y+197 && my<y+217;
         c.fill(x+9,y+197,x+146,y+217,bottom && mx>=x+9 && mx<x+146?LINE:SURFACE);
         c.fill(x+154,y+197,x+291,y+217,bottom && mx>=x+154 && mx<x+291?WHITE:ACCENT);

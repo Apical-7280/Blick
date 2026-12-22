@@ -35,38 +35,68 @@ final class InsetEditor extends Screen {
     }
     static Box bounds(int w,int h){
         Box r=layout.box(w,h);
+        if(net.minecraft.client.MinecraftClient.getInstance().currentScreen instanceof InsetEditor editor && editor.moving)return r;
         var mini=MiniProjection.current();
-        if(mini==null || (net.minecraft.client.MinecraftClient.getInstance().currentScreen instanceof InsetEditor editor && editor.moving))return r;
-        int pad=mini.radius()+9;
-        int left=mini.x()-pad,top=mini.y()-pad,right=mini.x()+pad,bottom=mini.y()+pad+14;
-        if(r.x>=right || r.x+r.w<=left || r.y>=bottom || r.y+r.h+18<=top)return r;
+        int pad=mini==null?0:mini.radius()+9;
+        int left=mini==null?0:mini.x()-pad,top=mini==null?0:mini.y()-pad;
+        int right=mini==null?0:mini.x()+pad,bottom=mini==null?0:mini.y()+pad+14;
+        boolean clearMini=mini==null || r.x>=right || r.x+r.w<=left || r.y>=bottom || r.y+r.h+18<=top;
+        boolean clearAim=r.x>=w/2+10 || r.x+r.w<=w/2-10 || r.y>=h/2+10 || r.y+r.h+18<=h/2-10;
+        if(clearMini && clearAim)return r;
+        // Keep the stored anchor intact when the minimap moves or the GUI scale changes.
+        // Prefer a clear center even when there isn't room to avoid both obstacles.
         Box best=r;
-        int distance=Integer.MAX_VALUE;
-        for(Box choice:new Box[]{new Box(r.x,bottom,r.w,r.h),new Box(r.x,top-18-r.h,r.w,r.h),
-                new Box(right,r.y,r.w,r.h),new Box(left-r.w,r.y,r.w,r.h)}){
-            if(choice.x<8 || choice.y<8 || choice.x+choice.w>w-8 || choice.y+choice.h>h-42)continue;
-            int delta=Math.abs(choice.x-r.x)+Math.abs(choice.y-r.y);
-            if(delta<distance){distance=delta;best=choice;}
+        long cost=Long.MAX_VALUE;
+        int[] xs={r.x,8,w-r.w-8,right,left-r.w,w/2+10,w/2-r.w-10};
+        int[] ys={r.y,8,h-r.h-42,bottom,top-18-r.h,h/2+10,h/2-r.h-28};
+        for(int x:xs)for(int y:ys){
+            if(x<8 || x+r.w>w-8 || y<8 || y+r.h>h-42)continue;
+            long score=(long)(x-r.x)*(x-r.x)+(long)(y-r.y)*(y-r.y);
+            if(mini!=null && x<right && x+r.w>left && y<bottom && y+r.h+18>top)score+=1L<<40;
+            int gap=Math.max(Math.max(x-w/2,w/2-x-r.w),Math.max(y-h/2,h/2-y-r.h-18));
+            if(gap<10)score+=(long)(10-gap)<<41;
+            if(score<cost){cost=score;best=new Box(x,y,r.w,r.h);}
         }
         return best;
     }
     private final Layout before=layout;
-    private boolean moving,commit;
+    private boolean moving,turning,commit,orbitKeyHeld;
+    private final OrbitPose priorOrbit=RemoteOrbit.goal();
+    private final MapGesture gesture=new MapGesture();
+    private boolean pointing(double x,double y){
+        if(LocalView.picture==null || !LocalView.picture.inside(x,y) || toolbar().action(x,y)>=0
+                || Party.at(client,x,y)!=null || moving || turning)return false;
+        if(!Lens.swapped && bounds(width,height).contains(x,y))return false;
+        var mini=MiniProjection.current();
+        return mini==null || !mini.inside(x,y);
+    }
+    private void mark(double x,double y){
+        if(gesture.active())return;
+        if(!pointing(x,y) || !LocalView.picture.begin(client,gesture,x,y))
+            BlickClient.hint(client,"请将鼠标移到队友的实况画面上");
+    }
     private double offX,offY;
     InsetEditor(){super(Text.literal("调整小窗"));}
-    private record Toolbar(int x,int y,int width,String tip){
-        boolean onButton(double mx,double my){return mx>=x && mx<x+86 && my>=y && my<y+20;}
+    record Toolbar(int x,int y,int width,String tip){
+        int action(double mx,double my){
+            if(my<y || my>=y+20 || mx<x || mx>=x+width)return -1;
+            return mx<x+60?0:mx<x+122?1:mx<x+184?2:3;
+        }
     }
-    private Toolbar toolbar(Box box){
+    Toolbar toolbar(){
+        var box=bounds(width,height);
         int top=height-46,left=5,right=width-5;
         if(box.y+box.h+20>top){
             if(box.x+box.w/2<width/2)left=box.x+box.w+6;
             else right=box.x-6;
+            if(right-left<184){left=5;right=width-5;top=7;}
         }
-        String tip="拖动定位   窗内滚轮缩放   窗外滚轮推拉   松键保存";
-        if(textRenderer.getWidth(tip)+102>right-left)tip="窗内缩放   窗外推拉";
-        if(textRenderer.getWidth(tip)+102>right-left)tip="";
-        int size=tip.isEmpty()?86:102+textRenderer.getWidth(tip);
+        String mark=BlickClient.signal.getBoundKeyLocalizedText().getString()+" 标记";
+        String tip=mark+(RemoteOrbit.active()?"   拖动环绕   右键回实况":"   窗外拖动环绕")+"   E 地图";
+        if(textRenderer.getWidth(tip)+200>right-left)tip=mark+"   E 地图";
+        if(textRenderer.getWidth(tip)+200>right-left)tip=mark;
+        if(textRenderer.getWidth(tip)+200>right-left)tip="";
+        int size=tip.isEmpty()?184:200+textRenderer.getWidth(tip);
         return new Toolbar(MathHelper.clamp((width-size)/2,left,Math.max(left,right-size)),top,size,tip);
     }
     @Override public boolean shouldPause(){return false;}
@@ -81,32 +111,72 @@ final class InsetEditor extends Screen {
         String pct=layout.size+"%";
         c.fill(r.x+3,r.y+3,r.x+34,r.y+18,0xea101c26);
         c.drawTextWithShadow(textRenderer,pct,r.x+7,r.y+6,ACCENT);
-        var bar=toolbar(r);
+        var bar=toolbar();
         c.fill(bar.x,bar.y,bar.x+bar.width,bar.y+20,PANEL);
-        c.fill(bar.x,bar.y,bar.x+86,bar.y+20,bar.onButton(mx,my)?ACCENT:SELECTED);
-        corners(c,bar.x,bar.y,86,20,4,ACCENT);
-        c.drawText(textRenderer,Lens.swapped?"队友切到主画面":"本体切到主画面",bar.x+8,bar.y+6,bar.onButton(mx,my)?PANEL:ACCENT,false);
-        c.drawTextWithShadow(textRenderer,bar.tip,bar.x+94,bar.y+6,WHITE);
+        for(int i=0;i<3;i++){
+            int x=bar.x+62*i;
+            boolean hot=bar.action(mx,my)==i;
+            boolean pinned=BlickClient.pinned(LiveView.watching);
+            int color=i==1 && RemoteOrbit.active() || i==2 && pinned?GOLD:ACCENT;
+            String label=i==0?"交换画面":i==1?(RemoteOrbit.active()?"返回实况":"开启环绕"):(pinned?"取消固定":"固定小窗");
+            c.fill(x,bar.y,x+60,bar.y+20,hot?color:SELECTED);
+            if(!hot)corners(c,x,bar.y,60,20,4,color);
+            c.drawText(textRenderer,label,x+30-textRenderer.getWidth(label)/2,bar.y+6,hot?PANEL:color,false);
+        }
+        c.drawTextWithShadow(textRenderer,bar.tip,bar.x+192,bar.y+6,WHITE);
+        String note=RemoteOrbit.notice();
+        if(!note.isEmpty()){
+            int half=textRenderer.getWidth(note)/2+7,cy=height/2+32;
+            c.fill(width/2-half,cy-4,width/2+half,cy+13,PANEL);
+            c.drawCenteredTextWithShadow(textRenderer,note,width/2,cy,GOLD);
+        }
+        if(!gesture.active() && pointing(mx,my))LocalView.picture.render(c,mx,my);
+        gesture.render(c,width,height,mx,my);
+    }
+    private void toggleOrbit(){
+        if(RemoteOrbit.active())RemoteOrbit.set(client,null);
+        else RemoteOrbit.begin(client);
     }
     @Override public boolean mouseClicked(double x,double y,int button){
+        if(BlickClient.signal.matchesMouse(button)){mark(x,y);return true;}
+        if(gesture.active())return true;
         var r=bounds(width,height);
-        if(button==0 && toolbar(r).onButton(x,y)){
-            Lens.swap(client);if(!LiveView.remote(client))close();return true;
+        int action=toolbar().action(x,y);
+        if(button==0 && action>=0){
+            if(action==0){Lens.swap(client);if(!LiveView.remote(client))close();}
+            if(action==1)toggleOrbit();
+            if(action==2)BlickClient.portrait(client,LiveView.watching,true);
+            return true;
         }
-        if(button==1){layout=DEFAULT;moving=false;return true;}
-        if(button!=0 || !r.contains(x,y))return false;
+        if(Party.click(client,x,y,button))return true;
+        if(button==1){
+            if(!r.contains(x,y) && RemoteOrbit.active())RemoteOrbit.set(client,null);
+            else layout=DEFAULT;
+            moving=turning=false;return true;
+        }
+        if(button!=0)return false;
+        if(!r.contains(x,y)){turning=true;return true;}
         moving=true; offX=x-r.x;offY=y-r.y;return true;
     }
     @Override public boolean mouseDragged(double x,double y,int button,double dx,double dy) {
-        if(!moving || button!=0)return false;
+        if(gesture.active())return true;
+        if(button!=0)return false;
+        if(turning){
+            if(RemoteOrbit.begin(client))RemoteOrbit.turn(dx,dy);
+            return true;
+        }
+        if(!moving)return false;
         move(x-offX,y-offY,layout.size);return true;
     }
     @Override public boolean mouseReleased(double x,double y,int button) {
+        if(BlickClient.signal.matchesMouse(button)){gesture.release(client);return true;}
         if(BlickClient.endObservation(client,-1,0,button)){close();return true;}
         if(BlickClient.interact.matchesMouse(button)){save();return true;}
-        moving=false;return true;
+        moving=turning=false;return true;
     }
     @Override public boolean mouseScrolled(double x,double y,double amount){
+        if(gesture.active()){gesture.page();return true;}
+        if(Party.scroll(client,x,y,amount))return true;
         var old=bounds(width,height);
         if(!old.contains(x,y) && !moving){Lens.adjust(true,amount);return true;}
         int size=MathHelper.clamp(layout.size+(amount>0?2:-2),22,48);
@@ -117,12 +187,34 @@ final class InsetEditor extends Screen {
         return true;
     }
     @Override public boolean keyPressed(int key,int scan,int mods){
+        if(BlickClient.signal.matchesKey(key,scan)){
+            var window=client.getWindow();
+            mark(client.mouse.getX()*width/window.getWidth(),client.mouse.getY()*height/window.getHeight());
+            return true;
+        }
+        if(gesture.active()){
+            if(key==GLFW.GLFW_KEY_ESCAPE)gesture.cancel();
+            return true;
+        }
+        if(key==GLFW.GLFW_KEY_ESCAPE){
+            RemoteOrbit.set(client,priorOrbit);
+            close();return true;
+        }
+        if(key==GLFW.GLFW_KEY_C){
+            if(!orbitKeyHeld)toggleOrbit();
+            orbitKeyHeld=true;return true;
+        }
+        if(key==GLFW.GLFW_KEY_E){
+            save();LiveView.watch(client,null);client.setScreen(new CornerMap());return true;
+        }
         if(BlickClient.swap.matchesKey(key,scan)){
             Lens.swap(client);if(!LiveView.remote(client))close();return true;
         }
         return super.keyPressed(key,scan,mods);
     }
     @Override public boolean keyReleased(int key,int scan,int mods){
+        if(key==GLFW.GLFW_KEY_C)orbitKeyHeld=false;
+        if(BlickClient.signal.matchesKey(key,scan)){gesture.release(client);return true;}
         if(BlickClient.endObservation(client,key,scan,-1)){close();return true;}
         if(BlickClient.interact.matchesKey(key,scan)){save();return true;}
         return super.keyReleased(key,scan,mods);
@@ -136,6 +228,7 @@ final class InsetEditor extends Screen {
         close();
     }
     @Override public void removed(){
+        gesture.cancel();
         if(!commit)layout=before;
         BlickClient.resumeObservation(client);
     }

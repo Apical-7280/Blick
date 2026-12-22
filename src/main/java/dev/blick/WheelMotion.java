@@ -1,5 +1,6 @@
 package dev.blick;
 
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.util.Util;
 import net.minecraft.util.math.MathHelper;
@@ -7,6 +8,18 @@ import static dev.blick.TacticalUi.*;
 
 /** Each open wheel owns a clock. Geometry is cosmetic, input uses the unscaled sectors. */
 final class WheelMotion {
+    static int sectorAt(double dx,double dy,int count,int deadZone){
+        if(dx*dx+dy*dy<deadZone*deadZone)return -1;
+        double angle=Math.atan2(dy,dx)+Math.PI/2;
+        return Math.floorMod((int)Math.round(angle*count/(Math.PI*2)),count);
+    }
+    // Event callbacks can arrive between rendered frames, including a whole flick in one tick.
+    static int pointerSector(MinecraftClient mc,int x,int y,int count,int deadZone){
+        var w=mc.getWindow();
+        double dx=mc.mouse.getX()*w.getScaledWidth()/w.getWidth()-x;
+        double dy=mc.mouse.getY()*w.getScaledHeight()/w.getHeight()-y;
+        return sectorAt(dx,dy,count,deadZone);
+    }
     private long opened,changed;
     private int last=-1,page=-1;
     private float enter,lift;

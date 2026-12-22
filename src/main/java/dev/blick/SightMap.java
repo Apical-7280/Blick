@@ -16,6 +16,7 @@ final class SightMap extends Screen {
     private final Map<UUID,Patch> patches=new LinkedHashMap<>();
     private final Map<Long,BlockPos> pick=new HashMap<>();
     private final MapGesture gesture=new MapGesture();
+    private PicturePointer picture;
     private final boolean quick;
     private double centerX,centerZ,startX,startY;
     private int layer,focus=-1,scale,mouseX,mouseY,scroll;
@@ -129,6 +130,7 @@ final class SightMap extends Screen {
     }
     private void rail(DrawContext c,int mx,int my) {
         int r=rail(), row=FIRST_ROW;
+        boolean hoverAllowed=gesture.allowHover(mx,my);
         int videoHeight=Math.min((r-16)*9/16,height/3), videoTop=height-videoHeight-31;
         c.fill(0,0,r,height,PANEL);
         c.fill(r-1,0,r,height,LINE);
@@ -161,7 +163,7 @@ final class SightMap extends Screen {
                         .min(Comparator.comparingDouble(e->e.getValue().center.getSquaredDistance(pos)))
                         .map(Map.Entry::getKey).orElse(null);
             }
-            if(over && !painting && !gesture.active() && !item.equals(lastHover)) {
+            if(over && !painting && hoverAllowed && !item.equals(lastHover)) {
                 lastHover=item;
                 focus(source,pos);
             }
@@ -204,10 +206,9 @@ final class SightMap extends Screen {
         c.drawTextWithShadow(textRenderer,textRenderer.trimToWidth(subject,r-62),22,top+5,WHITE);
         if(live)c.drawTextWithShadow(textRenderer,"实况",r-31,top+5,ACCENT);
         if(preview!=null){
-            LiveView.drawPreview(c,8,videoTop,r-16,videoHeight);
+            picture=LiveView.drawPreview(c,8,videoTop,r-16,videoHeight,mx,my,gesture.active());
             if(!live)c.drawCenteredTextWithShadow(textRenderer,"连接中…",r/2,videoTop+videoHeight/2-4,MUTED);
             if(mx>=8 && mx<r-8 && my>=videoTop && my<videoTop+videoHeight && live) {
-                cursor=LiveView.remoteHit;
                 corners(c,7,videoTop-1,r-14,videoHeight+2,7,GOLD);
             }
         } else {
@@ -217,6 +218,7 @@ final class SightMap extends Screen {
     }
 
     @Override public void render(DrawContext c,int mx,int my,float delta){
+        picture=null;
         if(replay!=null && !Atlas.valid(replay.fall))replay=null;
         if(replay!=null){replay.draw(c,width,height);return;}
         mouseX=mx; mouseY=my; cursor=null;
@@ -241,7 +243,7 @@ final class SightMap extends Screen {
             var existing=pick.get(key);
             if(existing!=null && Math.abs(existing.getY()-layer)<=Math.abs(p.getY()-layer))continue;
             pick.put(key,p);
-            c.fill(x,y,x+scale,y+scale,0xff000000|e.getValue());
+            c.fill(x,y,x+scale,y+scale,terrain(e.getValue()));
             if (scale>=6) {
                 c.fill(x,y,x+scale,y+1,0x13ffffff);
                 c.fill(x,y+scale-1,x+scale,y+scale,0x22000000);
@@ -300,6 +302,7 @@ final class SightMap extends Screen {
         String coords=cursor==null?(patches.isEmpty()?"正在接收视野…":"视野外"):
                 "X "+cursor.getX()+"   Y "+cursor.getY()+"   Z "+cursor.getZ();
         if(mx<left && rowAt(my)!=null)coords="右键跟踪  ·  15 秒";
+        if(picture!=null && picture.inside(mx,my))coords="指向实况中的方块发信号";
         if(painting)coords="绘制中   "+Atlas.length(draft)+"m   ·   松开发送";
         if(Util.getMeasuringTimeMs()<noticeUntil)coords=notice;
         coords=textRenderer.trimToWidth(coords,width-left-20);
@@ -344,7 +347,7 @@ final class SightMap extends Screen {
         if(button==0 && (pen || hasShiftDown()) && x>=rail()){
             emergency=null;follow=false;painting=true;draft.clear();extend(x,y);return true;
         }
-        if(BlickClient.signal.matchesMouse(button)){gesture.begin(cursor,mouseX,mouseY);return true;}
+        if(BlickClient.signal.matchesMouse(button)){gesture.begin(picture,cursor,mouseX,mouseY);return true;}
         startX=x;startY=y;dragged=false;return true;
     }
     @Override public boolean mouseDragged(double x,double y,int button,double dx,double dy) {
@@ -410,7 +413,7 @@ final class SightMap extends Screen {
         }
         if(BlickClient.reply.matchesKey(key,scan)){Party.reply(client,hasShiftDown());return true;}
         if(key==GLFW.GLFW_KEY_ESCAPE && gesture.active()){gesture.cancel();return true;}
-        if(BlickClient.signal.matchesKey(key,scan)){gesture.begin(cursor,mouseX,mouseY);return true;}
+        if(BlickClient.signal.matchesKey(key,scan)){gesture.begin(picture,cursor,mouseX,mouseY);return true;}
         if(key==GLFW.GLFW_KEY_TAB && !patches.isEmpty() && !gesture.active()){
             var ids=new ArrayList<>(patches.keySet());focus=(focus+1)%ids.size();
             UUID id=ids.get(focus);lastHover=id;focus(id,patches.get(id).center);return true;

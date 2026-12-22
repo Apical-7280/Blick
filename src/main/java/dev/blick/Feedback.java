@@ -19,18 +19,26 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.*;
 final class Feedback {
     static final String[] CUES={"retreat","push","on_way","attack","assist","need_vision","missing","enemy_vision","mark","caution","hold","bait","clear","hurt","critical","reply"};
     private static final Path FILE=FabricLoader.getInstance().getConfigDir().resolve("blick/feedback.properties");
-    static int volume=65,sharing=Wire.COOP;
+    static int volume=65,sharing=Wire.COOP,orbitRate=10;
+    static boolean stats;
+    static int bodyMode=1;
+    static int speed=1;
+    static float motionRate(){return speed==0?.72f:speed==2?1.55f:1f;}
     static boolean roster=true,locate=true;
     static TacticalUi.Theme theme=TacticalUi.Theme.TIDE;
     static boolean beams=true;
     static boolean alerts=true, reducedMotion;
-    private static long lastPing,lastHurt;
+    private static long lastPing,lastHurt,lastReply;
 
     static void init(){
         if(Files.isRegularFile(FILE)){
             Properties p=new Properties();
             try(var in=Files.newInputStream(FILE)){
                 p.load(in);
+                orbitRate=switch(p.getProperty("orbitRate","10")){case "0"->0;case "20"->20;default->10;};
+                speed=switch(p.getProperty("speed","1")){case "0"->0;case "2"->2;default->1;};
+                stats=Boolean.parseBoolean(p.getProperty("stats","false"));
+                bodyMode=switch(p.getProperty("bodyMode","1")){case "0"->0;case "2"->2;default->1;};
                 beams=Boolean.parseBoolean(p.getProperty("beams","true"));
                 try{theme=TacticalUi.Theme.valueOf(p.getProperty("theme","TIDE"));}catch(IllegalArgumentException ignored){}
                 TacticalUi.use(theme);
@@ -69,6 +77,10 @@ final class Feedback {
     }
     private static boolean save(){
         var p=new Properties();
+        p.setProperty("orbitRate",String.valueOf(orbitRate));
+        p.setProperty("speed",String.valueOf(speed));
+        p.setProperty("stats",String.valueOf(stats));
+        p.setProperty("bodyMode",String.valueOf(bodyMode));
         p.setProperty("theme",theme.name());p.setProperty("beams",String.valueOf(beams));
         p.setProperty("sharing",String.valueOf(sharing));
         p.setProperty("roster",String.valueOf(roster));
@@ -96,6 +108,13 @@ final class Feedback {
         if(now-lastPing<110)return;
         lastPing=now;
         play(type);
+    }
+    // A quick acknowledgement must still be audible over the signal it answers.
+    static void reply() {
+        long now=Util.getMeasuringTimeMs();
+        if(now-lastReply<200)return;
+        lastReply=now;
+        play(15);
     }
     static void hurt(boolean critical) {
         long now=Util.getMeasuringTimeMs();

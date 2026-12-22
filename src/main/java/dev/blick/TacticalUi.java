@@ -25,6 +25,11 @@ final class TacticalUi {
         PANEL=theme.panel;SURFACE=theme.surface;LINE=theme.line;ACCENT=theme.accent;MUTED=theme.muted;
         SELECTED=mix(SURFACE,ACCENT,.18f);
     }
+    static int terrain(int rgb) {
+        // Reserve vivid cyan and gold for pings. A gentler blue keeps routes legible over water.
+        if(rgb==net.minecraft.block.MapColor.WATER_BLUE.color)return mix(0xff2f7393,SURFACE,.15f);
+        return mix(0xff000000|rgb,SURFACE,.08f);
+    }
     static int alpha(int color,int a){return (a<<24)|(color&0xffffff);}
     static int mix(int a,int b,float t){
         int r=0xff000000;
@@ -126,6 +131,15 @@ final class TacticalUi {
         {0,0x001,0x003,0x006,0x10c,0x198,0x0f0,0x060,0}
     };
 
+    static void star(DrawContext c,int x,int y,int color){
+        c.fill(x-4,y-4,x+5,y+5,alpha(PANEL,203));
+        c.fill(x-3,y-1,x+4,y,color);
+        c.fill(x,y-3,x+1,y+2,color);
+        c.fill(x-1,y-2,x+2,y+3,color);
+        c.fill(x-2,y,x+3,y+2,color);
+        c.fill(x-2,y+2,x-1,y+4,color);
+        c.fill(x+2,y+2,x+3,y+4,color);
+    }
     static void glyph(DrawContext ctx,int id,int cx,int cy,int size,int color) {
         int[] pixels = GLYPHS[id];
         int left = cx - 9*size/2;

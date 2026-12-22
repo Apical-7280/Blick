@@ -11,23 +11,26 @@ final class Lens {
     private static float near=1,far=1,goalNear=1,goalFar=1;
     private static long last,showUntil;
     static void reset(){
+        RemoteOrbit.reset();
         swapped=false;orbit=false;
         near=far=goalNear=goalFar=1;
         last=showUntil=0;
     }
     static void update(){
         long now=Util.getMeasuringTimeMs();
-        float t=Feedback.reducedMotion?1:(float)(1-Math.exp(-Math.min(100,now-last)/98.0));
+        float t=Feedback.reducedMotion?1:(float)(1-Math.exp(-Math.min(100,now-last)*Feedback.motionRate()/98.0));
         last=now;
         near=MathHelper.lerp(t,near,goalNear);
         far=MathHelper.lerp(t,far,goalFar);
+        RemoteOrbit.update(t);
     }
-    static float zoom(boolean remote){return remote?far:near;}
-    static String value(boolean remote){return Math.round(100*zoom(remote))+"%";}
+    static float zoom(boolean remote){return remote?(RemoteOrbit.active()?1:far):near;}
+    static String value(boolean remote){return remote && RemoteOrbit.active()?RemoteOrbit.distance():Math.round(100*zoom(remote))+"%";}
     static boolean visible(){return Util.getMeasuringTimeMs()<showUntil;}
     static void adjust(boolean remote,double steps){
         float factor=(float)Math.pow(1.13,steps);
-        if(remote)goalFar=MathHelper.clamp(goalFar*factor,1,2.5f);
+        if(remote && RemoteOrbit.active())RemoteOrbit.dolly(steps);
+        else if(remote)goalFar=MathHelper.clamp(goalFar*factor,1,2.5f);
         else goalNear=MathHelper.clamp(goalNear*factor,.5f,2.5f);
         showUntil=Util.getMeasuringTimeMs()+1050;
     }

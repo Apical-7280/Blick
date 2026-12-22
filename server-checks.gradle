@@ -1,0 +1,30 @@
+// Fabric's headless GameTest runner uses a separate server-only test mod.
+sourceSets {
+    serverChecks {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+    }
+}
+def report=file("build/test-results/blick/server.xml")
+loom {
+    mods {
+        blick { sourceSet sourceSets.main }
+        blick_server_checks { sourceSet sourceSets.serverChecks }
+    }
+    runs {
+        blickTests {
+            server()
+            source sourceSets.serverChecks
+            runDir "build/server-tests"
+            vmArgs '-Xmx1G', '-Dfabric-api.gametest', "-Dfabric-api.gametest.report-file=" + report.absolutePath
+        }
+    }
+}
+tasks.matching { it.name == 'runBlickTests' }.configureEach {
+    doFirst { report.parentFile.mkdirs() }
+    doLast {
+        if (!report.isFile() || !report.getText('UTF-8').contains('<testcase')) {
+            throw new GradleException("No server GameTest cases ran")
+        }
+    }
+}

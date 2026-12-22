@@ -1,8 +1,11 @@
+import net.fabricmc.loom.task.RemapJarTask
+import net.fabricmc.loom.task.prod.ClientProductionRunTask
+
 plugins {
     id 'net.fabricmc.fabric-loom-remap' version '1.14.10'
 }
 group = 'dev.blick'
-version = '0.8.0'
+version = '0.9.0'
 repositories { mavenCentral() }
 dependencies {
     minecraft 'com.mojang:minecraft:1.20.1'
@@ -22,6 +25,9 @@ java {
 if (project.hasProperty('smoke')) {
     apply from: 'smoke.gradle'
 }
+if (project.hasProperty('serverChecks')) {
+    apply from: 'server-checks.gradle'
+}
 
 def bundledApi = configurations.create('bundledApi') { transitive = false }
 dependencies.add('bundledApi', 'net.fabricmc.fabric-api:fabric-api:0.92.12+1.20.1')
@@ -35,4 +41,49 @@ tasks.register('demoZip', Zip) {
     }
     from 'README.md'
     from('examples') { into 'examples' }
+}
+
+tasks.register('sourceZip', Zip) {
+    archiveFileName = "Blick-${project.version}-source.zip"
+    destinationDirectory = layout.buildDirectory.dir('distributions')
+    from(projectDir) {
+        include 'src/**', 'tools/*.py', 'examples/**', 'gradle/wrapper/**'
+        include 'gradlew', 'gradlew.bat', '*.gradle', 'gradle.properties', 'README.md', '.gitignore'
+    }
+}
+
+// Exercise the remapped release artifacts in isolated, non-development Fabric clients.
+// Only the test runner receives this separate companion mod.
+if (project.hasProperty('smoke') && project.hasProperty('productionSmoke')) {
+    def testJar = tasks.register('smokeDevJar', Jar) {
+        from sourceSets.smoke.output
+        archiveClassifier = 'smoke-dev'
+        destinationDirectory = layout.buildDirectory.dir('qa')
+    }
+    def qaJar = tasks.register('smokeReleaseJar', RemapJarTask) {
+        dependsOn testJar
+        inputFile = testJar.flatMap { it.archiveFile }
+        archiveClassifier = 'smoke'
+        destinationDirectory = layout.buildDirectory.dir('qa')
+        addNestedDependencies = false
+        classpath.from(sourceSets.smoke.compileClasspath)
+    }
+    def session = project.findProperty('smokeSession') ?: 'local'
+    def output = file("build/smoke/" + session)
+    ['Host','Guest','Scout'].each { role ->
+        tasks.register("testRelease" + role, ClientProductionRunTask) {
+            dependsOn tasks.remapJar, qaJar
+            mods.setFrom(tasks.remapJar.archiveFile, bundledApi, qaJar.flatMap { it.archiveFile })
+            if (project.hasProperty("smokeXaero")) mods.from(files("build/xaero-test.jar","build/xaerolib-test.jar"))
+            if (project.hasProperty("smokeMini")) mods.from(files("build/minimap-test.jar"))
+            runDir = file("build/smoke/" + session + "/" + role)
+            programArgs.addAll('--username', role, '--width', '960', '--height', '540', '--version', '1.20.1', '--accessToken', '0')
+            jvmArgs.addAll('-Xmx1G', '-Dblick.smoke.record=' + project.hasProperty('smokeRecord'),
+                '-Dblick.smoke.third=' + project.hasProperty('smokeThird'), '-Dblick.smoke.role=' + role,
+                '-Dblick.smoke.dir=' + output.absolutePath)
+            doLast {
+                if (!new File(output,'finished').exists()) throw new GradleException('Release test failed in ' + output)
+            }
+        }
+    }
 }

@@ -1,0 +1,8 @@
+{
+  "schemaVersion":1,
+  "id":"blick_server_checks",
+  "version":"1",
+  "name":"Blick headless server tests",
+  "environment":"server",
+  "entrypoints":{"fabric-gametest":["dev.blick.ServerChecks"]}
+}
