@@ -19,6 +19,7 @@ final class CornerMap extends Screen {
     private final Map<UUID, CornerMap.Patch> patches = new LinkedHashMap<>();
     private final MapGesture gesture = new MapGesture();
     private UUID subject;
+    private UUID emergency;
     private int mx;
     private int my;
     private int zoom = 4;
@@ -35,6 +36,10 @@ final class CornerMap extends Screen {
 
     @Override
     protected void init() {
+        if (this.patches.isEmpty()) {
+            this.emergency = AllyAlerts.emergency();
+        }
+
         SightMap.subscription(true);
     }
 
@@ -53,11 +58,25 @@ final class CornerMap extends Screen {
         SightMap.subscription(false);
     }
 
+    void prune() {
+        this.patches.keySet().removeIf(id -> !Party.allowed(this.client, id));
+        this.cursor = null;
+        this.gesture.cancel();
+        this.emergency = null;
+        if (this.subject != null && !Party.allowed(this.client, this.subject)) {
+            this.focus(this.client.player.getUuid());
+        }
+    }
+
     void update(UUID id, String name, BlockPos center, Map<BlockPos, Integer> cells) {
         this.patches.put(id, new CornerMap.Patch(name, center, cells, Util.getMeasuringTimeMs()));
+        if (id.equals(this.emergency) && id.equals(AllyAlerts.emergency()) && !this.gesture.active()) {
+            this.focus(id);
+        }
     }
 
     private void focus(UUID id) {
+        this.emergency = null;
         UUID next = this.client.player.getUuid().equals(id) ? null : id;
         if (!Objects.equals(this.subject, next)) {
             this.subject = next;
@@ -113,7 +132,9 @@ final class CornerMap extends Screen {
                 TacticalUi.face(c, id, x + 6, top + 3, 12);
                 String dist = self ? "自己" : Math.round(this.client.player.getPos().distanceTo(Vec3d.ofCenter(patch.center))) + "m";
                 int right = x + w - 6 - this.textRenderer.getWidth(dist);
-                c.drawTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(patch.name, right - x - 26), x + 22, top + 5, -1050369);
+                c.drawTextWithShadow(
+                    this.textRenderer, this.textRenderer.trimToWidth(patch.name, right - x - 26), x + 22, top + 5, Party.critical(id) ? -35221 : -1050369
+                );
                 c.drawTextWithShadow(this.textRenderer, dist, right, top + 5, -6178618);
             }
         }
@@ -253,7 +274,10 @@ final class CornerMap extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
-        if (key == 256 && this.gesture.active()) {
+        if (BlickClient.reply.matchesKey(key, scan)) {
+            Party.reply(this.client, hasShiftDown());
+            return true;
+        } else if (key == 256 && this.gesture.active()) {
             this.gesture.cancel();
             return true;
         } else if (BlickClient.signal.matchesKey(key, scan)) {

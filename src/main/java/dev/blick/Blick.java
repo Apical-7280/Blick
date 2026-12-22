@@ -38,65 +38,74 @@ public final class Blick implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        PartyRelay.register();
         VideoRelay.register(watching);
-        ServerPlayNetworking.registerGlobalReceiver(Wire.WATCH, (server, player, handler, buf, reply) -> {
-            UUID target = buf.readUuid();
-            server.execute(() -> {
-                if (player.getUuid().equals(target)) {
-                    watching.remove(player.getUuid());
-                } else {
-                    ServerPlayerEntity other = server.getPlayerManager().getPlayer(target);
-                    if (other == null || other.getWorld() != player.getWorld() || !ServerPlayNetworking.canSend(other, Wire.CAST)) {
-                        stop(player);
-                        return;
+        ServerPlayNetworking.registerGlobalReceiver(
+            Wire.WATCH,
+            (server, player, handler, buf, reply) -> {
+                UUID target = buf.readUuid();
+                server.execute(
+                    () -> {
+                        if (player.getUuid().equals(target)) {
+                            watching.remove(player.getUuid());
+                        } else {
+                            ServerPlayerEntity other = server.getPlayerManager().getPlayer(target);
+                            if (other == null
+                                || !PartyRelay.together(player, other)
+                                || !other.isAlive()
+                                || !player.isAlive()
+                                || !ServerPlayNetworking.canSend(other, Wire.CAST)) {
+                                stop(player);
+                                return;
+                            }
+
+                            watching.put(player.getUuid(), target);
+                        }
+
+                        updateBroadcasters(server);
                     }
-
-                    watching.put(player.getUuid(), target);
-                }
-
-                updateBroadcasters(server);
-            });
-        });
+                );
+            }
+        );
         ServerPlayNetworking.registerGlobalReceiver(Wire.SIGNAL, (server, player, handler, buf, reply) -> {
             int type = buf.readUnsignedByte();
             BlockPos pos = buf.readBlockPos();
             server.execute(() -> {
                 if (type < Wire.NAMES.length && ready(lastSignal, player, 6)) {
                     ServerWorld world = player.getServerWorld();
-                    if (world.isChunkLoaded(pos) && !world.getPlayers().stream().noneMatch(p -> sees(p, pos))) {
-                        for (ServerPlayerEntity receiver : world.getPlayers()) {
-                            if (ServerPlayNetworking.canSend(receiver, Wire.SIGNAL)) {
-                                PacketByteBuf out = PacketByteBufs.create();
-                                out.writeByte(type);
-                                out.writeBlockPos(pos);
-                                out.writeString(player.getGameProfile().getName());
-                                ServerPlayNetworking.send(receiver, Wire.SIGNAL, out);
-                            }
-                        }
+                    if (world.isChunkLoaded(pos) && !world.getPlayers().stream().noneMatch(p -> PartyRelay.together(player, p) && sees(p, pos))) {
+                        PartyRelay.signal(player, type, pos);
                     } else {
                         player.sendMessage(Text.literal("此处已离开共享视野"), true);
                     }
                 }
             });
         });
-        ServerPlayNetworking.registerGlobalReceiver(Wire.EMOTE, (server, player, handler, buf, reply) -> {
-            if (buf.readableBytes() == 4096) {
-                byte[] rgba = new byte[4096];
-                buf.readBytes(rgba);
-                server.execute(() -> {
-                    if (ready(lastEmote, player, 15)) {
-                        for (ServerPlayerEntity receiver : player.getServerWorld().getPlayers()) {
-                            if (ServerPlayNetworking.canSend(receiver, Wire.EMOTE) && !(player.squaredDistanceTo(receiver) > 16384.0)) {
-                                PacketByteBuf out = PacketByteBufs.create();
-                                out.writeUuid(player.getUuid());
-                                out.writeBytes(rgba);
-                                ServerPlayNetworking.send(receiver, Wire.EMOTE, out);
+        ServerPlayNetworking.registerGlobalReceiver(
+            Wire.EMOTE,
+            (server, player, handler, buf, reply) -> {
+                if (buf.readableBytes() == 4096) {
+                    byte[] rgba = new byte[4096];
+                    buf.readBytes(rgba);
+                    server.execute(
+                        () -> {
+                            if (ready(lastEmote, player, 15)) {
+                                for (ServerPlayerEntity receiver : player.getServerWorld().getPlayers()) {
+                                    if (PartyRelay.together(player, receiver)
+                                        && ServerPlayNetworking.canSend(receiver, Wire.EMOTE)
+                                        && !(player.squaredDistanceTo(receiver) > 16384.0)) {
+                                        PacketByteBuf out = PacketByteBufs.create();
+                                        out.writeUuid(player.getUuid());
+                                        out.writeBytes(rgba);
+                                        ServerPlayNetworking.send(receiver, Wire.EMOTE, out);
+                                    }
+                                }
                             }
                         }
-                    }
-                });
+                    );
+                }
             }
-        });
+        );
         ServerPlayNetworking.registerGlobalReceiver(Wire.MAP, (server, player, handler, buf, reply) -> {
             boolean active = buf.readBoolean();
             server.execute(() -> {
@@ -108,10 +117,11 @@ public final class Blick implements ModInitializer {
             });
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            PartyRelay.tick(server);
             watching.entrySet().removeIf(e -> {
                 ServerPlayerEntity watcher = server.getPlayerManager().getPlayer(e.getKey());
                 ServerPlayerEntity target = server.getPlayerManager().getPlayer(e.getValue());
-                if (watcher != null && target != null && watcher.getWorld() == target.getWorld() && watcher.isAlive() && target.isAlive()) {
+                if (watcher != null && target != null && PartyRelay.together(watcher, target) && watcher.isAlive() && target.isAlive()) {
                     return false;
                 }
 
@@ -137,7 +147,7 @@ public final class Blick implements ModInitializer {
             watching.remove(id);
             broadcasters.remove(id);
             mapReaders.remove(id);
-            HealthRelay.forget(id);
+            PartyRelay.forget(id);
             lastSignal.remove(id);
             lastEmote.remove(id);
         });
@@ -146,6 +156,7 @@ public final class Blick implements ModInitializer {
             broadcasters.clear();
             mapReaders.clear();
             nextMapTick = 0;
+            PartyRelay.clear();
             HealthRelay.clear();
             VideoRelay.clear();
             lastSignal.clear();
@@ -228,40 +239,44 @@ public final class Blick implements ModInitializer {
         List<ServerPlayerEntity> readers = world.getPlayers().stream().filter(p -> mapReaders.contains(p.getUuid())).toList();
         if (!readers.isEmpty()) {
             for (ServerPlayerEntity source : world.getPlayers()) {
-                LinkedHashMap<BlockPos, Blick.Tile> tiles = new LinkedHashMap<>();
-                Vec3d eye = source.getEyePos();
+                if (!readers.stream().noneMatch(r -> PartyRelay.together(r, source))) {
+                    LinkedHashMap<BlockPos, Blick.Tile> tiles = new LinkedHashMap<>();
+                    Vec3d eye = source.getEyePos();
 
-                for (int yaw = 0; yaw < 360; yaw += 6) {
-                    for (int pitch : MAP_PITCHES) {
-                        Vec3d end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(64.0));
-                        sample(source, eye, end, tiles);
-                    }
-                }
-
-                BlockPos feet = source.getBlockPos();
-
-                for (int dx = -12; dx <= 12; dx++) {
-                    for (int dz = -12; dz <= 12; dz++) {
-                        BlockPos floor = feet.add(dx, -1, dz);
-                        if (!tiles.containsKey(floor)) {
-                            sample(source, eye, Vec3d.ofCenter(floor).add(0.0, 0.49, 0.0), tiles);
+                    for (int yaw = 0; yaw < 360; yaw += 6) {
+                        for (int pitch : MAP_PITCHES) {
+                            Vec3d end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(64.0));
+                            sample(source, eye, end, tiles);
                         }
                     }
-                }
 
-                for (ServerPlayerEntity reader : readers) {
-                    PacketByteBuf out = PacketByteBufs.create();
-                    out.writeUuid(source.getUuid());
-                    out.writeString(source.getGameProfile().getName());
-                    out.writeBlockPos(source.getBlockPos());
-                    out.writeVarInt(tiles.size());
+                    BlockPos feet = source.getBlockPos();
 
-                    for (Blick.Tile tile : tiles.values()) {
-                        out.writeBlockPos(tile.pos);
-                        out.writeInt(tile.color);
+                    for (int dx = -12; dx <= 12; dx++) {
+                        for (int dz = -12; dz <= 12; dz++) {
+                            BlockPos floor = feet.add(dx, -1, dz);
+                            if (!tiles.containsKey(floor)) {
+                                sample(source, eye, Vec3d.ofCenter(floor).add(0.0, 0.49, 0.0), tiles);
+                            }
+                        }
                     }
 
-                    ServerPlayNetworking.send(reader, Wire.TILES, out);
+                    for (ServerPlayerEntity reader : readers) {
+                        if (PartyRelay.together(source, reader)) {
+                            PacketByteBuf out = PacketByteBufs.create();
+                            out.writeUuid(source.getUuid());
+                            out.writeString(source.getGameProfile().getName());
+                            out.writeBlockPos(source.getBlockPos());
+                            out.writeVarInt(tiles.size());
+
+                            for (Blick.Tile tile : tiles.values()) {
+                                out.writeBlockPos(tile.pos);
+                                out.writeInt(tile.color);
+                            }
+
+                            ServerPlayNetworking.send(reader, Wire.TILES, out);
+                        }
+                    }
                 }
             }
         }

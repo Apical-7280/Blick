@@ -28,7 +28,7 @@ final class AllyAlerts {
                         mc.execute(
                             () -> {
                                 if (Feedback.alerts
-                                    && mc.player != null
+                                    && Party.allowed(mc, id)
                                     && handler == mc.getNetworkHandler()
                                     && !id.equals(mc.player.getUuid())
                                     && handler.getPlayerListEntry(id) != null) {
@@ -57,6 +57,10 @@ final class AllyAlerts {
         );
     }
 
+    static void prune(MinecraftClient mc) {
+        active.keySet().removeIf(id -> !Party.allowed(mc, id));
+    }
+
     static void clear() {
         active.clear();
     }
@@ -78,6 +82,11 @@ final class AllyAlerts {
         return a != null && !(a.hp <= 0.0F) ? a.id : null;
     }
 
+    static UUID emergency() {
+        AllyAlerts.Alert a = priority();
+        return Feedback.locate && Feedback.alerts && a != null && a.critical() && a.hp > 0.0F ? a.id : null;
+    }
+
     static boolean down(UUID id) {
         AllyAlerts.Alert a = active.get(id);
         return a != null && a.hp <= 0.0F;
@@ -89,6 +98,10 @@ final class AllyAlerts {
             long now = Util.getMeasuringTimeMs();
             boolean canWatch = a.hp > 0.0F && !a.id.equals(LiveView.watching);
             String key = mc.textRenderer.trimToWidth(BlickClient.assist.getBoundKeyLocalizedText().getString(), 28);
+            if (a.critical() && Feedback.locate && width >= 400) {
+                key = key + " / " + mc.textRenderer.trimToWidth(BlickClient.quickMap.getBoundKeyLocalizedText().getString(), 24);
+            }
+
             int keyWidth = canWatch ? mc.textRenderer.getWidth(key) + 15 : 0;
             int w = Math.min(148 + keyWidth, width / 2 - 4);
             int x = 0;

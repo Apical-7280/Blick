@@ -3,14 +3,20 @@ package dev.blick;
 import net.minecraft.util.Identifier;
 
 public final class Wire {
-    public static final Identifier WATCH = id("watch_v2");
-    public static final Identifier CAST = id("cast_v2");
-    public static final Identifier FRAME = id("frame_v2");
-    public static final Identifier STOP = id("stop_v2");
-    public static final Identifier SIGNAL = id("signal");
+    public static final Identifier WATCH = id("watch_v5");
+    public static final Identifier CAST = id("cast_v5");
+    public static final Identifier FRAME = id("frame_v5");
+    public static final Identifier STOP = id("stop_v5");
+    public static final Identifier SIGNAL = id("signal_v5");
     public static final Identifier EMOTE = id("emote");
     public static final Identifier MAP = id("map");
     public static final Identifier TILES = id("tiles");
+    static final Identifier SHARE = id("share");
+    static final Identifier PARTY = id("party");
+    static final Identifier REPLY = id("reply");
+    static final int COOP = 0;
+    static final int TEAM_ONLY = 1;
+    static final int PRIVATE = 2;
     static final Identifier HURT = id("hurt");
     static final Identifier DEMAND = id("demand");
     static final Identifier CAPTURE = id("capture");

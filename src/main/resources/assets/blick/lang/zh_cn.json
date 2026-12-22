@@ -23,5 +23,8 @@
   "subtitles.blick.clear": "信号 · 视野已清除",
   "subtitles.blick.hurt": "队友受伤",
   "subtitles.blick.critical": "队友生命垂危",
-  "key.blick.assist": "按住临时查看受伤队友"
+  "key.blick.assist": "按住临时查看受伤队友",
+  "key.blick.reply": "回应最近信号 / 按住 Shift 表示正赶来",
+  "key.blick.settings": "打开协作设置",
+  "subtitles.blick.reply": "队友回应了信号"
 }

@@ -34,10 +34,14 @@ final class Feedback {
         "bait",
         "clear",
         "hurt",
-        "critical"
+        "critical",
+        "reply"
     };
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("blick/feedback.properties");
-    private static int volume = 65;
+    static int volume = 65;
+    static int sharing = 0;
+    static boolean roster = true;
+    static boolean locate = true;
     static boolean alerts = true;
     static boolean reducedMotion;
     private static long lastPing;
@@ -50,6 +54,9 @@ final class Feedback {
             try (InputStream in = Files.newInputStream(FILE)) {
                 p.load(in);
                 volume = Math.min(100, Math.max(0, Integer.parseInt(p.getProperty("volume", "65"))));
+                roster = Boolean.parseBoolean(p.getProperty("roster", "true"));
+                locate = Boolean.parseBoolean(p.getProperty("locate", "true"));
+                sharing = Math.min(2, Math.max(0, Integer.parseInt(p.getProperty("sharing", "0"))));
                 alerts = Boolean.parseBoolean(p.getProperty("alerts", "true"));
                 reducedMotion = Boolean.parseBoolean(p.getProperty("reducedMotion", "false"));
             } catch (IOException | IllegalArgumentException var6) {
@@ -97,23 +104,49 @@ final class Feedback {
             );
     }
 
+    static void apply(MinecraftClient mc, int scope, boolean show, boolean warn, boolean focus, boolean reduced, int level) {
+        sharing = scope;
+        roster = show;
+        alerts = warn;
+        locate = focus;
+        reducedMotion = reduced;
+        volume = level;
+        if (!alerts) {
+            AllyAlerts.clear();
+        }
+
+        Party.tick(mc);
+        if (save()) {
+            BlickClient.hint(mc, "协作设置已保存");
+        }
+    }
+
+    private static boolean save() {
+        Properties p = new Properties();
+        p.setProperty("sharing", String.valueOf(sharing));
+        p.setProperty("roster", String.valueOf(roster));
+        p.setProperty("locate", String.valueOf(locate));
+        p.setProperty("volume", String.valueOf(volume));
+        p.setProperty("alerts", String.valueOf(alerts));
+        p.setProperty("reducedMotion", String.valueOf(reducedMotion));
+
+        try {
+            Files.createDirectories(FILE.getParent());
+
+            try (OutputStream out = Files.newOutputStream(FILE)) {
+                p.store(out, "Blick");
+            }
+        } catch (IOException e) {
+            MinecraftClient.getInstance().player.sendMessage(Text.literal("保存失败，本次游戏中仍有效"), false);
+            return false;
+        }
+        return true;
+    }
+
     private static int status(boolean save) {
         ClientPlayerEntity player = MinecraftClient.getInstance().player;
         if (save) {
-            Properties p = new Properties();
-            p.setProperty("volume", String.valueOf(volume));
-            p.setProperty("alerts", String.valueOf(alerts));
-            p.setProperty("reducedMotion", String.valueOf(reducedMotion));
-
-            try {
-                Files.createDirectories(FILE.getParent());
-
-                try (OutputStream out = Files.newOutputStream(FILE)) {
-                    p.store(out, "Blick");
-                }
-            } catch (IOException e) {
-                player.sendMessage(Text.literal("保存失败，本次游戏中仍有效"), false);
-            }
+            save();
         }
 
         player.sendMessage(Text.literal("Blick  ·  音量 " + volume + "%  ·  受伤提醒 " + (alerts ? "开" : "关") + "  ·  动效 " + (reducedMotion ? "精简" : "完整")), false);
@@ -137,6 +170,10 @@ final class Feedback {
     }
 
     private static void play(int type) {
+        play(type, volume);
+    }
+
+    static void play(int type, int volume) {
         if (volume != 0) {
             SoundEvent sound = SoundEvent.of(new Identifier("blick", CUES[type]));
             MinecraftClient.getInstance().getSoundManager().play(PositionedSoundInstance.master(sound, 1.0F, volume / 100.0F));

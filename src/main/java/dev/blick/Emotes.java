@@ -283,6 +283,17 @@ final class Emotes {
         });
     }
 
+    static void prune(MinecraftClient mc) {
+        bubbles.entrySet().removeIf(e -> {
+            if (Party.allowed(mc, e.getKey())) {
+                return false;
+            }
+
+            mc.getTextureManager().destroyTexture(e.getValue().texture);
+            return true;
+        });
+    }
+
     static void clear() {
         for (Emotes.Bubble b : bubbles.values()) {
             MinecraftClient.getInstance().getTextureManager().destroyTexture(b.texture);

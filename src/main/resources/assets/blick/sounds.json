@@ -88,5 +88,11 @@
     "sounds": [
       "blick:critical"
     ]
+  },
+  "reply": {
+    "subtitle": "subtitles.blick.reply",
+    "sounds": [
+      "blick:reply"
+    ]
   }
 }

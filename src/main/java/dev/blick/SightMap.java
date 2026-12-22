@@ -38,6 +38,7 @@ final class SightMap extends Screen {
     private static final int FIRST_ROW = 31;
     private boolean dragged;
     private UUID preview;
+    private UUID emergency;
     private Object lastHover;
     private BlockPos cursor;
 
@@ -55,6 +56,10 @@ final class SightMap extends Screen {
     protected void init() {
         if (this.client.player != null && this.patches.isEmpty()) {
             this.center(this.client.player.getBlockPos());
+        }
+
+        if (this.quick && this.patches.isEmpty()) {
+            this.emergency = AllyAlerts.emergency();
         }
 
         subscription(true);
@@ -89,8 +94,27 @@ final class SightMap extends Screen {
         return false;
     }
 
+    void prune() {
+        this.patches.keySet().removeIf(id -> !Party.allowed(this.client, id));
+        this.pick.clear();
+        this.cursor = null;
+        this.gesture.cancel();
+        this.emergency = null;
+        if (this.preview != null && !Party.allowed(this.client, this.preview)) {
+            this.lastHover = null;
+            this.preview = null;
+            this.follow = false;
+            this.center(this.client.player.getBlockPos());
+        }
+    }
+
     void update(UUID id, String name, BlockPos center, Map<BlockPos, Integer> cells) {
         this.patches.put(id, new SightMap.Patch(name, center, cells, Util.getMeasuringTimeMs()));
+        if (id.equals(this.emergency) && id.equals(AllyAlerts.emergency()) && !this.gesture.active()) {
+            this.lastHover = id;
+            this.focus(id, center);
+        }
+
         if (this.follow && id.equals(this.lastHover) && !this.gesture.active()) {
             this.center(center);
         }
@@ -109,6 +133,7 @@ final class SightMap extends Screen {
     }
 
     private void focus(UUID id, BlockPos pos) {
+        this.emergency = null;
         this.center(pos);
         this.follow = this.lastHover instanceof UUID;
         if (this.quick) {
@@ -155,7 +180,7 @@ final class SightMap extends Screen {
                     pos = p.center;
                     source = id;
                     label = p.name;
-                    color = -1050369;
+                    color = Party.critical(id) ? -35221 : -1050369;
                 } else {
                     BlickClient.Ping ping = (BlickClient.Ping)item;
                     pos = ping.pos();
@@ -382,6 +407,7 @@ final class SightMap extends Screen {
     public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
         if (button == 0 && !this.gesture.active() && !(this.startX < this.rail())) {
             if (this.dragged || Math.hypot(x - this.startX, y - this.startY) > 2.0) {
+                this.emergency = null;
                 this.dragged = true;
                 this.follow = false;
                 this.lastHover = null;
@@ -444,7 +470,10 @@ final class SightMap extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
-        if (key == 256 && this.gesture.active()) {
+        if (BlickClient.reply.matchesKey(key, scan)) {
+            Party.reply(this.client, hasShiftDown());
+            return true;
+        } else if (key == 256 && this.gesture.active()) {
             this.gesture.cancel();
             return true;
         } else if (BlickClient.signal.matchesKey(key, scan)) {

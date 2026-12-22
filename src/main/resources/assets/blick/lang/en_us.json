@@ -23,5 +23,8 @@
   "subtitles.blick.clear": "Ping · Vision cleared",
   "subtitles.blick.hurt": "Ally hurt",
   "subtitles.blick.critical": "Ally critical",
-  "key.blick.assist": "Hold to view injured teammate"
+  "key.blick.assist": "Hold to view injured teammate",
+  "key.blick.reply": "Reply to ping / Shift for on my way",
+  "key.blick.settings": "Team settings",
+  "subtitles.blick.reply": "Teammate replies to ping"
 }

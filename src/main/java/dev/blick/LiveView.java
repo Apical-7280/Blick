@@ -167,18 +167,43 @@ public final class LiveView {
         return Feedback.reducedMotion;
     }
 
-    static void watch(MinecraftClient mc, UUID target) {
-        if (!Objects.equals(target, watching)) {
-            watching = target;
-            panX = panZ = 0.0;
+    static void prune(MinecraftClient mc) {
+        if (selected != null && !Party.allowed(mc, selected)) {
+            selected = null;
+        }
+
+        boolean lost = watching != null && !Party.allowed(mc, watching);
+        if (lost) {
+            watching = null;
+        }
+
+        if (preview != null && !Party.allowed(mc, preview)) {
+            preview = null;
+            lost = true;
+        }
+
+        if (lost) {
+            clearFrame();
             syncSubscription(mc);
+        }
+
+        releaseOutgoing();
+    }
+
+    static void watch(MinecraftClient mc, UUID target) {
+        if (target == null || Party.allowed(mc, target)) {
+            if (!Objects.equals(target, watching)) {
+                watching = target;
+                panX = panZ = 0.0;
+                syncSubscription(mc);
+            }
         }
     }
 
     static void syncSubscription(MinecraftClient mc) {
         UUID target = preview != null ? preview : (remote(mc) ? watching : null);
         if (target != null && !ClientPlayNetworking.canSend(Wire.DEMAND)) {
-            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.4");
+            BlickClient.hint(mc, "远程观察需要服务器安装 Blick 0.5");
             watching = preview = target = null;
         }
 
@@ -206,9 +231,11 @@ public final class LiveView {
     }
 
     static void preview(MinecraftClient mc, UUID target) {
-        if (!Objects.equals(preview, target)) {
-            preview = target;
-            syncSubscription(mc);
+        if (target == null || Party.allowed(mc, target)) {
+            if (!Objects.equals(preview, target)) {
+                preview = target;
+                syncSubscription(mc);
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package dev.blick;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -16,6 +17,7 @@ import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.Camera;
@@ -43,6 +45,8 @@ public final class BlickClient implements ClientModInitializer {
     static KeyBinding emote;
     static KeyBinding interact;
     static KeyBinding assist;
+    static KeyBinding reply;
+    static KeyBinding settings;
     private static UUID assisting;
     static KeyBinding signal;
     static KeyBinding quickMap;
@@ -67,6 +71,9 @@ public final class BlickClient implements ClientModInitializer {
         boolean mini = FabricLoader.getInstance().isModLoaded("xaerominimap");
         emote = key("emote", mini ? 75 : 66);
         nextEmote = key("choose_emote", 78);
+        reply = key("reply", 73);
+        settings = key("settings", 79);
+        Party.register();
         Emotes.reload();
         Feedback.init();
         AllyAlerts.init();
@@ -85,28 +92,32 @@ public final class BlickClient implements ClientModInitializer {
                 }
 
                 mc.execute(() -> {
-                    if (mc.currentScreen instanceof SightMap sm) {
-                        sm.update(id, name, pos, cells);
-                    } else if (mc.currentScreen instanceof CornerMap cm) {
-                        cm.update(id, name, pos, cells);
-                    } else {
-                        XaeroBridge.update(id, name, pos, cells);
+                    if (mc.getNetworkHandler() == h && Party.allowed(mc, id)) {
+                        if (mc.currentScreen instanceof SightMap sm) {
+                            sm.update(id, name, pos, cells);
+                        } else if (mc.currentScreen instanceof CornerMap cm) {
+                            cm.update(id, name, pos, cells);
+                        } else {
+                            XaeroBridge.update(id, name, pos, cells);
+                        }
                     }
                 });
             }
         });
         ClientPlayNetworking.registerGlobalReceiver(Wire.SIGNAL, (mc, h, b, r) -> {
+            long seq = b.readLong();
+            UUID owner = b.readUuid();
             int type = b.readUnsignedByte();
             BlockPos pos = b.readBlockPos();
             String name = b.readString(32);
             mc.execute(() -> {
-                if (mc.player != null && type < Wire.NAMES.length) {
+                if (mc.getNetworkHandler() == h && Party.allowed(mc, owner) && type < Wire.NAMES.length) {
                     pings.removeIf(p -> p.type == type && p.pos.equals(pos) && p.sender.equals(name));
                     if (pings.size() >= 32) {
                         pings.remove(0);
                     }
 
-                    pings.add(new BlickClient.Ping(type, pos, name, Util.getMeasuringTimeMs() + 5500L));
+                    pings.add(new BlickClient.Ping(seq, owner, type, pos, name, Util.getMeasuringTimeMs() + 5500L, new LinkedHashMap<>()));
                     Feedback.ping(type);
                 }
             });
@@ -116,7 +127,7 @@ public final class BlickClient implements ClientModInitializer {
             byte[] data = new byte[4096];
             b.readBytes(data);
             mc.execute(() -> {
-                if (mc.world != null) {
+                if (mc.world != null && mc.getNetworkHandler() == h && Party.allowed(mc, id)) {
                     Emotes.receive(id, data);
                 }
             });
@@ -128,6 +139,7 @@ public final class BlickClient implements ClientModInitializer {
     }
 
     private static void reset() {
+        Party.reset();
         LiveView.reset();
         assisting = null;
         AllyAlerts.clear();
@@ -146,10 +158,6 @@ public final class BlickClient implements ClientModInitializer {
         if (mc.player != null) {
             mc.player.sendMessage(Text.literal(s), true);
         }
-    }
-
-    private static List<UUID> roster(MinecraftClient mc) {
-        return mc.getNetworkHandler().getPlayerList().stream().map(e -> e.getProfile().getId()).filter(id -> !id.equals(mc.player.getUuid())).sorted().toList();
     }
 
     static String name(MinecraftClient mc, UUID id) {
@@ -172,6 +180,7 @@ public final class BlickClient implements ClientModInitializer {
                 LiveView.watch(mc, null);
             }
 
+            Party.tick(mc);
             LiveView.tick(mc);
             AllyAlerts.tick(mc);
             Emotes.tick();
@@ -188,9 +197,16 @@ public final class BlickClient implements ClientModInitializer {
                 }
 
                 held = emoteHeld = 0;
+            } else if (settings.wasPressed()) {
+                held = emoteHeld = 0;
+                mc.setScreen(new BlickSettings());
             } else {
+                if (reply.wasPressed()) {
+                    Party.reply(mc, Screen.hasShiftDown());
+                }
+
                 while (cycle.wasPressed()) {
-                    List<UUID> list = roster(mc);
+                    List<UUID> list = Party.roster();
                     LiveView.selected = list.isEmpty() ? mc.player.getUuid() : list.get((list.indexOf(LiveView.selected) + 1) % list.size());
                     hint(mc, "观察目标 · " + name(mc, LiveView.selected));
                     if (assisting == null && LiveView.watching != null) {
@@ -215,7 +231,7 @@ public final class BlickClient implements ClientModInitializer {
                 boolean down = observe.isPressed() || assisting != null;
                 if (assisting == null && down && !wasWatching) {
                     if (LiveView.selected == null || mc.getNetworkHandler().getPlayerListEntry(LiveView.selected) == null) {
-                        LiveView.selected = roster(mc).stream().findFirst().orElse(mc.player.getUuid());
+                        LiveView.selected = Party.roster().stream().findFirst().orElse(mc.player.getUuid());
                     }
 
                     LiveView.watch(mc, LiveView.selected);
@@ -358,7 +374,7 @@ public final class BlickClient implements ClientModInitializer {
         int below = altitude ? 22 : 13;
         int base = MathHelper.clamp(y, 7, h - below - 2);
 
-        for (int i = 0; i <= 8; i++) {
+        for (int i = 0; i <= 12; i++) {
             int offset = (i + 1) / 2 * (i % 2 == 0 ? 1 : -1);
             int row = base + offset * 19;
             if (row >= 7 && row + below <= h - 2) {
@@ -417,6 +433,9 @@ public final class BlickClient implements ClientModInitializer {
             }
 
             AllyAlerts.draw(ctx, mc, w, h, occupied);
+            Party.draw(ctx, mc, w, h, occupied);
+            occupied.add(new BlickClient.HudBox(0, h - 76, w, h));
+            BlickClient.Ping pending = Party.incoming(mc);
 
             for (int i = pings.size() - 1; i >= 0 && !LiveView.transitioning(); i--) {
                 BlickClient.Ping p = pings.get(i);
@@ -450,6 +469,12 @@ public final class BlickClient implements ClientModInitializer {
                 String arrow = edge ? (Math.abs(dx / limitX) > Math.abs(dy / limitY) ? (dx > 0.0 ? "→ " : "← ") : (dy > 0.0 ? "↓ " : "↑ ")) : "◆ ";
                 int height = p.pos.getY() - MathHelper.floor(eye.y);
                 String label = (edge ? arrow : "") + Wire.NAMES[p.type] + " " + Math.round(d.length()) + "m";
+                label = label + Party.receipt(mc, p);
+                if (p == pending) {
+                    label = label + "  [" + reply.getBoundKeyLocalizedText().getString() + "] 回应";
+                }
+
+                label = mc.textRenderer.trimToWidth(label, w - 46);
                 int half = mc.textRenderer.getWidth(label) / 2 + 3;
                 sx = MathHelper.clamp(sx, half + 19, w - half - 5);
                 if (LiveView.insetActive() && inset.contains(MathHelper.clamp(inset.x() + inset.w() / 2, sx - half - 15, sx + half), sy)) {
@@ -463,7 +488,7 @@ public final class BlickClient implements ClientModInitializer {
                     TacticalUi.pulse(ctx, p, pulseX, pulseY, edge ? 18 : 30);
                 }
 
-                sy = place(occupied, sx, sy, half, Math.abs(height) > 3, h);
+                sy = place(occupied, sx, Math.min(sy, h - 91), half, Math.abs(height) > 3, h);
                 if (sy >= 0) {
                     int color = 0xFF000000 | Wire.COLORS[p.type];
                     ctx.fill(sx - half - 15, sy - 4, sx + half, sy + 12, -368305371);
@@ -516,6 +541,6 @@ public final class BlickClient implements ClientModInitializer {
         }
     }
 
-    record Ping(int type, BlockPos pos, String sender, long expires) {
+    record Ping(long seq, UUID owner, int type, BlockPos pos, String sender, long expires, Map<UUID, Integer> answers) {
     }
 }

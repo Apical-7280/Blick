@@ -55,6 +55,15 @@ final class XaeroBridge {
         return f;
     }
 
+    static void prune(MinecraftClient mc) {
+        if (current != null) {
+            current.patches.keySet().removeIf(id -> !Party.allowed(mc, id));
+            current.gesture.cancel();
+            current.hovered = null;
+            current.clearPreview(mc);
+        }
+    }
+
     static void update(UUID source, String name, BlockPos center, Map<BlockPos, Integer> cells) {
         if (current != null) {
             current.patches.put(source, new XaeroBridge.Visible(name, center, cells, Util.getMeasuringTimeMs() + 2500L));
