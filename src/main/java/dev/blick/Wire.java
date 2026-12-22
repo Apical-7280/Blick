@@ -3,17 +3,20 @@ package dev.blick;
 import net.minecraft.util.Identifier;
 
 public final class Wire {
-    public static final Identifier WATCH = id("watch");
-    public static final Identifier CAST = id("cast");
-    public static final Identifier FRAME = id("frame");
-    public static final Identifier STOP = id("stop");
+    public static final Identifier WATCH = id("watch_v2");
+    public static final Identifier CAST = id("cast_v2");
+    public static final Identifier FRAME = id("frame_v2");
+    public static final Identifier STOP = id("stop_v2");
     public static final Identifier SIGNAL = id("signal");
     public static final Identifier EMOTE = id("emote");
     public static final Identifier MAP = id("map");
     public static final Identifier TILES = id("tiles");
-    public static final int WIDTH = 144;
-    public static final int HEIGHT = 90;
-    public static final int FRAME_BYTES = 25920;
+    static final Identifier DEMAND = id("demand");
+    static final Identifier CAPTURE = id("capture");
+    static final int WIDTH = 640;
+    static final int HEIGHT = 360;
+    static final int MAX_JPEG = 31500;
+    static final int MAX_AGE_MS = 750;
     public static final int EMOTE_SIZE = 32;
     public static final int EMOTE_BYTES = 4096;
     public static final int SIGHT = 64;

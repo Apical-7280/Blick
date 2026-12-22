@@ -31,13 +31,14 @@ public final class Blick implements ModInitializer {
     private static final Map<UUID, UUID> watching = new HashMap<>();
     private static final Set<UUID> mapReaders = new HashSet<>();
     private static final Set<UUID> broadcasters = new HashSet<>();
-    private static final Map<UUID, Integer> lastFrame = new HashMap<>();
     private static final Map<UUID, Integer> lastSignal = new HashMap<>();
     private static final Map<UUID, Integer> lastEmote = new HashMap<>();
+    private static int nextMapTick;
     private static final int[] MAP_PITCHES = new int[]{-70, -35, -10, 0, 5, 10, 15, 22, 30, 40, 52, 65, 78, 90};
 
     @Override
     public void onInitialize() {
+        VideoRelay.register(watching);
         ServerPlayNetworking.registerGlobalReceiver(Wire.WATCH, (server, player, handler, buf, reply) -> {
             UUID target = buf.readUuid();
             server.execute(() -> {
@@ -56,51 +57,6 @@ public final class Blick implements ModInitializer {
                 updateBroadcasters(server);
             });
         });
-        ServerPlayNetworking.registerGlobalReceiver(
-            Wire.FRAME,
-            (server, player, handler, buf, reply) -> {
-                if (buf.readableBytes() == 25969) {
-                    boolean hasHit = buf.readBoolean();
-                    BlockPos hit = buf.readBlockPos();
-                    Vec3d eye = new Vec3d(buf.readDouble(), buf.readDouble(), buf.readDouble());
-                    float yaw = buf.readFloat();
-                    float pitch = buf.readFloat();
-                    float fov = buf.readFloat();
-                    float aspect = buf.readFloat();
-                    if (Double.isFinite(eye.lengthSquared())
-                        && Float.isFinite(yaw)
-                        && Float.isFinite(pitch)
-                        && fov >= 30.0F
-                        && fov <= 120.0F
-                        && aspect >= 0.1
-                        && aspect <= 12.0F) {
-                        byte[] pixels = new byte[25920];
-                        buf.readBytes(pixels);
-                        server.execute(() -> {
-                            if (broadcasters.contains(player.getUuid()) && ready(lastFrame, player, 2)) {
-                                for (ServerPlayerEntity watcher : player.getServerWorld().getPlayers()) {
-                                    if (player.getUuid().equals(watching.get(watcher.getUuid()))) {
-                                        PacketByteBuf out = PacketByteBufs.create();
-                                        out.writeUuid(player.getUuid());
-                                        out.writeBoolean(hasHit);
-                                        out.writeBlockPos(hit);
-                                        out.writeDouble(eye.x);
-                                        out.writeDouble(eye.y);
-                                        out.writeDouble(eye.z);
-                                        out.writeFloat(yaw);
-                                        out.writeFloat(pitch);
-                                        out.writeFloat(fov);
-                                        out.writeFloat(aspect);
-                                        out.writeBytes(pixels);
-                                        ServerPlayNetworking.send(watcher, Wire.FRAME, out);
-                                    }
-                                }
-                            }
-                        });
-                    }
-                }
-            }
-        );
         ServerPlayNetworking.registerGlobalReceiver(Wire.SIGNAL, (server, player, handler, buf, reply) -> {
             int type = buf.readUnsignedByte();
             BlockPos pos = buf.readBlockPos();
@@ -144,9 +100,9 @@ public final class Blick implements ModInitializer {
         ServerPlayNetworking.registerGlobalReceiver(Wire.MAP, (server, player, handler, buf, reply) -> {
             boolean active = buf.readBoolean();
             server.execute(() -> {
-                if (active) {
-                    mapReaders.add(player.getUuid());
-                } else {
+                if (active && mapReaders.add(player.getUuid())) {
+                    nextMapTick = Math.min(nextMapTick, server.getTicks() + 2);
+                } else if (!active) {
                     mapReaders.remove(player.getUuid());
                 }
             });
@@ -166,7 +122,10 @@ public final class Blick implements ModInitializer {
                 return true;
             });
             updateBroadcasters(server);
-            if (!mapReaders.isEmpty() && server.getTicks() % 20 == 0) {
+            VideoRelay.tick(server, watching);
+            if (!mapReaders.isEmpty() && server.getTicks() >= nextMapTick) {
+                nextMapTick = server.getTicks() + 20;
+
                 for (ServerWorld world : server.getWorlds()) {
                     sendMap(world);
                 }
@@ -178,14 +137,14 @@ public final class Blick implements ModInitializer {
             broadcasters.remove(id);
             mapReaders.remove(id);
             lastSignal.remove(id);
-            lastFrame.remove(id);
             lastEmote.remove(id);
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             watching.clear();
             broadcasters.clear();
             mapReaders.clear();
-            lastFrame.clear();
+            nextMapTick = 0;
+            VideoRelay.clear();
             lastSignal.clear();
             lastEmote.clear();
         });
@@ -250,6 +209,18 @@ public final class Blick implements ModInitializer {
         return false;
     }
 
+    private static void sample(ServerPlayerEntity source, Vec3d eye, Vec3d end, Map<BlockPos, Blick.Tile> tiles) {
+        ServerWorld world = source.getServerWorld();
+        BlockHitResult hit = world.raycast(new RaycastContext(eye, end, ShapeType.OUTLINE, FluidHandling.ANY, source));
+        if (hit.getType() == Type.BLOCK) {
+            BlockPos pos = hit.getBlockPos();
+            if (!tiles.containsKey(pos)) {
+                int color = world.getBlockState(pos).getMapColor(world, pos).color;
+                tiles.put(pos, new Blick.Tile(pos, color == 0 ? 8885404 : color));
+            }
+        }
+    }
+
     private static void sendMap(ServerWorld world) {
         List<ServerPlayerEntity> readers = world.getPlayers().stream().filter(p -> mapReaders.contains(p.getUuid())).toList();
         if (!readers.isEmpty()) {
@@ -260,13 +231,17 @@ public final class Blick implements ModInitializer {
                 for (int yaw = 0; yaw < 360; yaw += 6) {
                     for (int pitch : MAP_PITCHES) {
                         Vec3d end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(64.0));
-                        BlockHitResult hit = world.raycast(new RaycastContext(eye, end, ShapeType.OUTLINE, FluidHandling.ANY, source));
-                        if (hit.getType() == Type.BLOCK) {
-                            BlockPos pos = hit.getBlockPos();
-                            if (!tiles.containsKey(pos)) {
-                                int color = world.getBlockState(pos).getMapColor(world, pos).color;
-                                tiles.put(pos, new Blick.Tile(pos, color == 0 ? 8885404 : color));
-                            }
+                        sample(source, eye, end, tiles);
+                    }
+                }
+
+                BlockPos feet = source.getBlockPos();
+
+                for (int dx = -12; dx <= 12; dx++) {
+                    for (int dz = -12; dz <= 12; dz++) {
+                        BlockPos floor = feet.add(dx, -1, dz);
+                        if (!tiles.containsKey(floor)) {
+                            sample(source, eye, Vec3d.ofCenter(floor).add(0.0, 0.49, 0.0), tiles);
                         }
                     }
                 }

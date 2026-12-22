@@ -57,19 +57,42 @@ final class Emotes {
             files = List.of();
         }
 
-        selected = Math.min(selected, BUILTIN.length + files.size() - 1);
+        selected = 0;
+        Path saved = DIR.resolveSibling("selected.txt");
+
+        try {
+            if (Files.isRegularFile(saved) && Files.size(saved) <= 2048L) {
+                String choice = Files.readString(saved);
+
+                for (int i = 0; i < count(); i++) {
+                    if (name(i).equals(choice)) {
+                        selected = i;
+                        break;
+                    }
+                }
+            }
+        } catch (IOException var4) {
+        }
     }
 
-    static String name() {
-        return selected < BUILTIN.length ? BUILTIN[selected] : files.get(selected - BUILTIN.length).getFileName().toString();
+    static int count() {
+        return BUILTIN.length + files.size();
     }
 
-    static void cycle(int step) {
-        reload();
-        selected = Math.floorMod(selected + step, BUILTIN.length + files.size());
+    static int selected() {
+        return selected;
     }
 
-    static void importPng(Path src) throws IOException {
+    static String name(int i) {
+        return i < BUILTIN.length ? BUILTIN[i] : files.get(i - BUILTIN.length).getFileName().toString();
+    }
+
+    static void select(int index) throws IOException {
+        Files.writeString(DIR.resolveSibling("selected.txt"), name(index));
+        selected = index;
+    }
+
+    static int importPng(Path src) throws IOException {
         read(src);
         if (files.size() >= 64) {
             throw new IOException("表情库已满（64 张）");
@@ -93,18 +116,23 @@ final class Emotes {
         }
 
         reload();
-        selected = BUILTIN.length + files.indexOf(dest);
+        int i = files.indexOf(dest);
+        if (i < 0) {
+            throw new IOException("无法载入导入的表情");
+        } else {
+            return BUILTIN.length + i;
+        }
     }
 
-    static byte[] selectedPixels() throws IOException {
-        return selected < BUILTIN.length ? builtin(selected) : read(files.get(selected - BUILTIN.length));
+    static byte[] pixels(int index) throws IOException {
+        return index < BUILTIN.length ? builtin(index) : read(files.get(index - BUILTIN.length));
     }
 
     static void send() {
         if (ClientPlayNetworking.canSend(Wire.EMOTE)) {
             byte[] data;
             try {
-                data = selectedPixels();
+                data = pixels(selected);
             } catch (IOException e) {
                 MinecraftClient.getInstance().player.sendMessage(Text.literal("无法读取 PNG · " + e.getMessage()), true);
                 return;

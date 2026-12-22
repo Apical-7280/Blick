@@ -1,21 +1,22 @@
 # Blick 版本记录
 
-适用于 Minecraft Java 版 1.20.1 与 Fabric Loader 0.17.3。首次试玩建议[下载 0.1.0 试玩包](https://github.com/Apical-7280/Blick/releases/download/v0.1.0/Blick-0.1.0-MC1.20.1-Fabric.zip)。解压后合并 `mods` 目录，客户端和专用服务器使用同一版 Blick 和 Fabric API。已安装兼容版 Fabric API 时可以单独下载 JAR。
+适用于 Minecraft Java 版 1.20.1 与 Fabric Loader 0.17.3。首次试玩建议[下载 0.2.0 试玩包](https://github.com/Apical-7280/Blick/releases/download/v0.2.0/Blick-0.2.0-MC1.20.1-Fabric.zip)。解压后合并 `mods` 目录，客户端和专用服务器使用同一版 Blick 和 Fabric API。已安装兼容版 Fabric API 时可以单独下载 JAR。
 
 | 版本 | 本版重点 | 原始发行文件 | 源码 | 核对文件 |
 | --- | --- | --- | --- | --- |
+| [0.2.0](https://github.com/Apical-7280/Blick/releases/tag/v0.2.0) | 远程实况与本体小窗 | [试玩包](https://github.com/Apical-7280/Blick/releases/download/v0.2.0/Blick-0.2.0-MC1.20.1-Fabric.zip) · [JAR](https://github.com/Apical-7280/Blick/releases/download/v0.2.0/blick-0.2.0.jar) | [恢复工程](https://github.com/Apical-7280/Blick/tree/v0.2.0) | [SHA-256](docs/releases/v0.2.0.sha256) |
 | [0.1.0](https://github.com/Apical-7280/Blick/releases/tag/v0.1.0) | 平滑观察与共享视野 | [试玩包](https://github.com/Apical-7280/Blick/releases/download/v0.1.0/Blick-0.1.0-MC1.20.1-Fabric.zip) · [JAR](https://github.com/Apical-7280/Blick/releases/download/v0.1.0/blick-0.1.0.jar) | [恢复工程](https://github.com/Apical-7280/Blick/tree/v0.1.0) | [SHA-256](docs/releases/v0.1.0.sha256) |
 
 ## 版本来源
 
 Git 提交按版本顺序整理，提交日期是迁移日期。各版标签保存对应工程、原始 README 和校验清单，安装包、演示及开发用 JAR 存放在 GitHub Releases。
 
-- 0.1.0 的完整原始源码未留存。项目根据各自开发包恢复，已通过 Gradle 构建和静态指令比对。详见[恢复记录](https://github.com/Apical-7280/Blick/blob/v0.1.0/RECOVERY.md)。重建文件的哈希与原件不同。旧版 README 里的多客户端测试脚本未收录在恢复工程中。
+- 0.1.0 至 0.2.0 的完整原始源码未留存。项目根据各自开发包恢复，已通过 Gradle 构建和静态指令比对。详见[恢复记录](https://github.com/Apical-7280/Blick/blob/v0.2.0/RECOVERY.md)。重建文件的哈希与原件不同。旧版 README 里的多客户端测试脚本未收录在恢复工程中。
 
 ## 核对下载
 
-以本版试玩包为例，在下载目录执行下方命令，将输出与[本版清单](docs/releases/v0.1.0.sha256)对应文件的 SHA-256 比较。每个发行页也提供相同的 `SHA256SUMS.txt`。开发归档用于核对历史代码，不要把里面的 `-dev.jar` 装进游戏。
+以本版试玩包为例，在下载目录执行下方命令，将输出与[本版清单](docs/releases/v0.2.0.sha256)对应文件的 SHA-256 比较。每个发行页也提供相同的 `SHA256SUMS.txt`。开发归档用于核对历史代码，不要把里面的 `-dev.jar` 装进游戏。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Blick-0.1.0-MC1.20.1-Fabric.zip'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Blick-0.2.0-MC1.20.1-Fabric.zip'
 ```

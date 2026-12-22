@@ -1,5 +1,6 @@
 package dev.blick;
 
+import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.text.Text;
@@ -24,28 +25,65 @@ final class PingWheel extends Screen {
 
     @Override
     public void render(DrawContext c, int mx, int my, float dt) {
-        int cx = this.width / 2;
-        int cy = this.height / 2;
-        int radius = Math.min(69, Math.min(this.width / 5, this.height / 4));
-        double angle = Math.atan2(my - cy, mx - cx) + (Math.PI / 2);
-        int n = this.page == 0 ? 8 : 5;
-        int start = this.page == 0 ? 0 : 8;
-        this.hover = Math.hypot(mx - cx, my - cy) < 14.0 ? -1 : Math.floorMod((int)Math.round(angle * n / (Math.PI * 2)), n) + start;
+        this.hover = draw(c, this.textRenderer, this.width, this.height, this.width / 2, this.height / 2, mx, my, this.page, this.releaseToSend);
+    }
 
-        for (int i = 0; i < n; i++) {
-            double a = (Math.PI * 2) * i / n - (Math.PI / 2);
-            int x = cx + (int)(radius * 1.35 * Math.cos(a));
-            int y = cy + (int)(radius * Math.sin(a));
+    static int radius(int width, int height) {
+        return Math.min(98, Math.min(width / 2 - 8, height / 2 - 27));
+    }
+
+    static int centerX(int width, int radius, int x) {
+        return Math.max(radius + 4, Math.min(width - radius - 4, x));
+    }
+
+    static int centerY(int height, int radius, int y) {
+        return Math.max(radius + 4, Math.min(height - radius - 27, y));
+    }
+
+    static int draw(DrawContext c, TextRenderer textRenderer, int width, int height, int cx, int cy, int mx, int my, int page, boolean releaseToSend) {
+        int radius = radius(width, height);
+        int count = page == 0 ? 8 : 5;
+        int start = page == 0 ? 0 : 8;
+        double angle = Math.atan2(my - cy, mx - cx) + (Math.PI / 2);
+        double sector = (Math.PI * 2) / count;
+        int hover = Math.hypot(mx - cx, my - cy) < 14.0 ? -1 : Math.floorMod((int)Math.round(angle / sector), count) + start;
+        cx = centerX(width, radius, cx);
+        cy = centerY(height, radius, cy);
+        int inner = Math.max(27, radius / 3);
+        int accent = hover < 0 ? -6178618 : 0xFF000000 | Wire.COLORS[hover];
+        c.draw();
+        TacticalUi.arc(c, cx, cy, 0.0, radius + 3, 0.0, Math.PI * 2, -16182757);
+        TacticalUi.arc(c, cx, cy, inner - 2, inner - 1, 0.0, Math.PI * 2, accent);
+
+        for (int i = 0; i < count; i++) {
+            double a = sector * i - (Math.PI / 2);
+            double from = a - sector / 2.0 + 0.014;
+            double to = a + sector / 2.0 - 0.014;
             int id = start + i;
             int color = 0xFF000000 | Wire.COLORS[id];
-            int half = this.textRenderer.getWidth(Wire.NAMES[id]) / 2 + 6;
-            c.fill(x - half, y - 5, x + half, y + 12, id == this.hover ? -13348774 : -602528981);
-            c.fill(x - half, y + 10, x + half, y + 12, color);
-            c.drawCenteredTextWithShadow(this.textRenderer, Wire.NAMES[id], x, y - 1, color);
+            TacticalUi.arc(c, cx, cy, inner + 1, radius, from, to, id == hover ? -13349280 : -15062474);
+            TacticalUi.arc(c, cx, cy, radius - (id == hover ? 4 : 1), radius, from, to, id == hover ? color : -13613742);
+            int offset = (radius + inner) / 2 + 2;
+            int x = cx + (int)Math.round(offset * Math.cos(a));
+            int y = cy + (int)Math.round(offset * Math.sin(a));
+            boolean compact = radius < 84;
+            TacticalUi.glyph(c, id, x, y - (compact ? 0 : 6), compact ? 1 : 2, color);
+            if (!compact) {
+                c.drawCenteredTextWithShadow(textRenderer, Wire.NAMES[id], x, y + 6, id == hover ? color : -1050369);
+            }
         }
 
-        c.drawCenteredTextWithShadow(this.textRenderer, this.hover == -1 ? "取消" : Wire.NAMES[this.hover], cx, cy - 4, -1);
-        c.drawCenteredTextWithShadow(this.textRenderer, "滚轮换页  ·  " + (this.releaseToSend ? "松键发送" : "点击发送") + "  ·  Esc 取消", cx, cy + radius + 23, -2235162);
+        if (hover >= 0) {
+            TacticalUi.glyph(c, hover, cx, cy - 9, 1, accent);
+        }
+
+        c.drawCenteredTextWithShadow(textRenderer, hover < 0 ? "取消" : Wire.NAMES[hover], cx, cy + (hover < 0 ? -4 : 2), accent);
+        String help = (page == 0 ? "战术" : "更多") + "  ·  滚轮换页  ·  " + (releaseToSend ? "松键发送" : "点击发送") + "  ·  Esc 取消";
+        int half = textRenderer.getWidth(help) / 2 + 6;
+        int hintX = Math.max(half, Math.min(width - half, cx));
+        c.fill(hintX - half, cy + radius + 6, hintX + half, cy + radius + 22, -15721434);
+        c.drawCenteredTextWithShadow(textRenderer, help, hintX, cy + radius + 10, -1050369);
+        return hover;
     }
 
     private void finish() {

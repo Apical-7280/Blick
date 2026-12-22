@@ -1,17 +1,20 @@
 package dev.blick;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 
 final class EmotePicker extends Screen {
-    private static final Identifier PREVIEW = new Identifier("blick", "bubble_preview");
-    private boolean loaded;
+    private final Map<Integer, Identifier> previews = new HashMap<>();
+    private final Map<Integer, String> errors = new HashMap<>();
+    private int index = -1;
     private String message = "";
 
     EmotePicker() {
@@ -25,43 +28,116 @@ final class EmotePicker extends Screen {
 
     @Override
     protected void init() {
-        int mid = this.width / 2;
-        int row = this.height / 2 + 34;
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("‹"), b -> this.change(-1)).dimensions(mid - 72, row, 30, 20).build());
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("选用"), b -> this.close()).dimensions(mid - 36, row, 72, 20).build());
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("›"), b -> this.change(1)).dimensions(mid + 42, row, 30, 20).build());
-        Emotes.reload();
-        this.preview();
+        if (this.index < 0) {
+            Emotes.reload();
+            this.index = Emotes.selected();
+        }
+
+        this.loadStrip();
+    }
+
+    private int slots() {
+        return Math.min(5, Emotes.count());
+    }
+
+    private int first() {
+        return Math.max(0, Math.min(this.index - 2, Emotes.count() - this.slots()));
+    }
+
+    private int left() {
+        return this.width / 2 - this.slots() * 18;
+    }
+
+    private void loadStrip() {
+        for (int i = this.first(); i < this.first() + this.slots(); i++) {
+            if (!this.previews.containsKey(i) && !this.errors.containsKey(i)) {
+                Identifier id = new Identifier("blick", "bubble_preview/" + i);
+
+                try {
+                    Emotes.upload(id, Emotes.pixels(i));
+                    this.previews.put(i, id);
+                } catch (IOException e) {
+                    this.errors.put(i, "图片无法读取，请检查 PNG");
+                }
+            }
+        }
     }
 
     private void change(int step) {
-        Emotes.cycle(step);
-        this.preview();
+        this.index = Math.floorMod(this.index + step, Emotes.count());
+        this.message = "";
+        this.loadStrip();
     }
 
-    private void preview() {
-        this.releasePreview();
-
-        try {
-            Emotes.upload(PREVIEW, Emotes.selectedPixels());
-            this.loaded = true;
-            this.message = "";
-        } catch (IOException e) {
-            this.message = e.getMessage();
+    private void apply() {
+        if (this.previews.containsKey(this.index)) {
+            try {
+                Emotes.select(this.index);
+                this.close();
+            } catch (IOException e) {
+                this.message = "无法保存，请检查配置目录";
+            }
         }
     }
 
     @Override
     public void filesDragged(List<Path> paths) {
-        for (Path path : paths) {
-            try {
-                Emotes.importPng(path);
-                this.preview();
-            } catch (IOException e) {
-                this.message = e.getMessage();
-                break;
+        if (!paths.isEmpty()) {
+            this.releaseTextures();
+            this.message = "";
+
+            for (Path path : paths) {
+                try {
+                    this.index = Emotes.importPng(path);
+                } catch (IOException e) {
+                    this.message = "导入失败 · " + e.getMessage();
+                    break;
+                }
+            }
+
+            this.loadStrip();
+        }
+    }
+
+    private void thumbnail(DrawContext c, int i, int x, int y, int size) {
+        Identifier texture = this.previews.get(i);
+        if (texture == null) {
+            c.drawCenteredTextWithShadow(this.textRenderer, "?", x, y - 4, -12430);
+        } else {
+            RenderSystem.enableBlend();
+            c.drawTexture(texture, x - size / 2, y - size / 2, size, size, 0.0F, 0.0F, 32, 32, 32, 32);
+            RenderSystem.disableBlend();
+        }
+    }
+
+    private int hit(double mx, double my) {
+        int x = this.width / 2;
+        int y = this.height / 2;
+        if (my >= y + 6 && my < y + 40) {
+            if (mx >= this.left() && mx < this.left() + 36 * this.slots()) {
+                return this.first() + (int)(mx - this.left()) / 36;
+            }
+
+            if (mx >= x - 116 && mx < x - 92) {
+                return -2;
+            }
+
+            if (mx >= x + 92 && mx < x + 116) {
+                return -3;
             }
         }
+
+        if (my >= y + 66 && my < y + 89) {
+            if (mx >= x - 108 && mx < x - 10) {
+                return -4;
+            }
+
+            if (mx >= x && mx < x + 108) {
+                return -5;
+            }
+        }
+
+        return -1;
     }
 
     @Override
@@ -69,29 +145,104 @@ final class EmotePicker extends Screen {
         this.renderBackground(c);
         int x = this.width / 2;
         int y = this.height / 2;
-        c.fill(x - 100, y - 69, x + 100, y + 62, -199546580);
-        c.drawCenteredTextWithShadow(this.textRenderer, this.title, x, y - 60, -4197411);
-        if (this.loaded) {
-            c.drawTexture(PREVIEW, x - 20, y - 38, 40, 40, 0.0F, 0.0F, 32, 32, 32, 32);
+        int over = this.hit(mx, my);
+        c.fill(x - 120, y - 100, x + 120, y + 100, -15721434);
+        c.fill(x - 120, y - 100, x + 120, y - 75, -15127754);
+        c.fill(x - 120, y - 100, x - 118, y - 75, -8853054);
+        c.drawTextWithShadow(this.textRenderer, this.title, x - 108, y - 91, -1050369);
+        String count = this.index + 1 + " / " + Emotes.count();
+        c.drawTextWithShadow(this.textRenderer, count, x + 108 - this.textRenderer.getWidth(count), y - 91, -8853054);
+        this.thumbnail(c, this.index, x, y - 43, 48);
+        c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(Emotes.name(this.index), 216), x, y - 11, -1050369);
+
+        for (int i = this.first(); i < this.first() + this.slots(); i++) {
+            int pos = this.left() + 18 + (i - this.first()) * 36;
+            c.fill(pos - 16, y + 7, pos + 16, y + 39, i == this.index ? -14597831 : (over == i ? -13613742 : -15127754));
+            if (i == this.index) {
+                c.drawBorder(pos - 16, y + 7, 32, 32, -8853054);
+            }
+
+            this.thumbnail(c, i, pos, y + 23, 24);
         }
 
-        c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(Emotes.name(), 182), x, y + 7, -1);
-        c.drawCenteredTextWithShadow(
-            this.textRenderer, this.message.isEmpty() ? "将 PNG 拖入窗口导入" : this.message, x, y + 21, this.message.isEmpty() ? -5718859 : -21625
-        );
-        super.render(c, mx, my, delta);
+        c.drawCenteredTextWithShadow(this.textRenderer, "<", x - 104, y + 19, over == -2 ? -8853054 : -1050369);
+        c.drawCenteredTextWithShadow(this.textRenderer, ">", x + 104, y + 19, over == -3 ? -8853054 : -1050369);
+        String error = this.errors.getOrDefault(this.index, this.message);
+        String tip = error.isEmpty() ? "拖入 PNG 导入   ·   滚轮或左右键切换" : error;
+        c.drawCenteredTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(tip, 224), x, y + 48, error.isEmpty() ? -6178618 : -12430);
+        c.fill(x - 108, y + 66, x - 10, y + 89, over == -4 ? -13613742 : -15127754);
+        c.fill(x, y + 66, x + 108, y + 89, this.errors.containsKey(this.index) ? -13613742 : (over == -5 ? -6160417 : -8853054));
+        c.drawCenteredTextWithShadow(this.textRenderer, "Esc  取消", x - 59, y + 73, -1050369);
+        String confirm = "Enter  选用";
+        c.drawText(this.textRenderer, confirm, x + 54 - this.textRenderer.getWidth(confirm) / 2, y + 73, -15721434, false);
     }
 
-    private void releasePreview() {
-        if (this.loaded) {
-            this.client.getTextureManager().destroyTexture(PREVIEW);
+    @Override
+    public boolean mouseClicked(double x, double y, int button) {
+        if (button != 0) {
+            return false;
         }
 
-        this.loaded = false;
+        int n = this.hit(x, y);
+        switch (n) {
+            case -5:
+                this.apply();
+                break;
+            case -4:
+                this.close();
+                break;
+            case -3:
+                this.change(1);
+                break;
+            case -2:
+                this.change(-1);
+                break;
+            default:
+                if (n >= 0) {
+                    this.change(n - this.index);
+                }
+        }
+
+        return true;
+    }
+
+    @Override
+    public boolean mouseScrolled(double x, double y, double delta) {
+        this.change(delta > 0.0 ? -1 : 1);
+        return true;
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        switch (key) {
+            case 257:
+            case 335:
+                this.apply();
+                break;
+            case 262:
+                this.change(1);
+                break;
+            case 263:
+                this.change(-1);
+                break;
+            default:
+                return super.keyPressed(key, scan, mods);
+        }
+
+        return true;
+    }
+
+    private void releaseTextures() {
+        for (Identifier id : this.previews.values()) {
+            this.client.getTextureManager().destroyTexture(id);
+        }
+
+        this.previews.clear();
+        this.errors.clear();
     }
 
     @Override
     public void removed() {
-        this.releasePreview();
+        this.releaseTextures();
     }
 }
