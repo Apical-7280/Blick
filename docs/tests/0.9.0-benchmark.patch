@@ -1,0 +1,300 @@
+diff --git a/build.gradle b/build.gradle
+index 1ecc6a4ec5c65c088289b5300f41ac8a6a22a370d6dfe9df9e5d2543098909e8..5886ea93397eda250045ce1812fc5ce81a071c0a90901914ef03376c131a09c7 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -79,6 +79,10 @@ if (project.hasProperty('smoke') && project.hasProperty('productionSmoke')) {
+             runDir = file("build/smoke/" + session + "/" + role)
+             programArgs.addAll('--username', role, '--width', '960', '--height', '540', '--version', '1.20.1', '--accessToken', '0')
+             jvmArgs.addAll('-Xmx1G', '-Dblick.smoke.record=' + project.hasProperty('smokeRecord'),
++                '-Dblick.smoke.bench=' + (project.findProperty('smokeBench') ?: ''),
++                '-Dblick.smoke.maxfps=' + (project.findProperty('smokeMaxFps') ?: '120'),
++                '-Dblick.smoke.hidden=' + project.hasProperty('smokeHidden'),
++                '-Dblick.smoke.reverse=' + project.hasProperty('smokeReverse'),
+                 '-Dblick.smoke.third=' + project.hasProperty('smokeThird'), '-Dblick.smoke.role=' + role,
+                 '-Dblick.smoke.dir=' + output.absolutePath)
+             doLast {
+diff --git a/smoke.gradle b/smoke.gradle
+index b17450b623776c252c78e0e3461874cd178f886298281cabf583eb74cd1469a5..7a9366ff149e14eb94183bfa948d6bd460b7da578d1615dc8ce77d054c5607a4 100644
+--- a/smoke.gradle
++++ b/smoke.gradle
+@@ -25,6 +25,8 @@ loom {
+                 source sourceSets.smoke
+                 runDir "build/smoke/" + session + "/" + role
+                 programArgs '--username', role, '--width', '960', '--height', '540'
++                vmArgs '-Dblick.smoke.bench=' + (project.findProperty('smokeBench') ?: ''), '-Dblick.smoke.maxfps=' + (project.findProperty('smokeMaxFps') ?: '120'), '-Dblick.smoke.reverse=' + project.hasProperty('smokeReverse')
++                vmArgs '-Dblick.smoke.hidden=' + project.hasProperty('smokeHidden')
+                 vmArgs '-Xmx1G', "-Dblick.smoke.record=" + project.hasProperty("smokeRecord"), "-Dblick.smoke.third=" + project.hasProperty("smokeThird"), "-Dblick.smoke.role=" + role, "-Dblick.smoke.dir=" + outputDir.absolutePath
+             }
+         }
+diff --git a/src/smoke/java/dev/blick/FrameFilm.java b/src/smoke/java/dev/blick/FrameFilm.java
+new file mode 100644
+index 0000000000000000000000000000000000000000000000000000000000000000..76964a4ea6ad772c6987b54fe327c7895e82b6d830909c71dea56cfc054217c0
+--- /dev/null
++++ b/src/smoke/java/dev/blick/FrameFilm.java
+@@ -0,0 +1,37 @@
++package dev.blick;
++
++import java.io.IOException;
++import java.nio.file.*;
++import java.util.concurrent.*;
++import net.minecraft.client.MinecraftClient;
++import net.minecraft.client.util.ScreenshotRecorder;
++
++/** Optional QA recording, separate from the timing run. One screenshot per presented
++ * token, with wall time so the demo can preserve holds and skips. */
++final class FrameFilm {
++    private final Path root=Path.of(System.getProperty("blick.smoke.dir")).resolve("film");
++    private final StringBuilder frames=new StringBuilder("stage,mode,ms,id,latency\n");
++    private final ExecutorService writer=new ThreadPoolExecutor(3,3,0,TimeUnit.SECONDS,
++            new ArrayBlockingQueue<>(12),task->{
++                var t=new Thread(task,"Blick comparison capture");t.setDaemon(true);return t;
++            },new ThreadPoolExecutor.CallerRunsPolicy());
++    private int count;
++    private volatile IOException failure;
++    FrameFilm()throws IOException{Files.createDirectories(root);}
++    void record(MinecraftClient mc,int stage,String mode,long ms,long latency){
++        if(ms>=6500 || failure!=null)return;
++        String id=String.format(java.util.Locale.ROOT,"%05d",count++);
++        frames.append(stage).append(',').append(mode).append(',').append(ms).append(',').append(id).append(',').append(latency).append('\n');
++        var image=ScreenshotRecorder.takeScreenshot(mc.getFramebuffer());
++        writer.execute(()->{
++            try(image){image.writeTo(root.resolve(id+".png"));}
++            catch(IOException error){failure=error;}
++        });
++    }
++    void finish()throws Exception{
++        writer.shutdown();
++        if(!writer.awaitTermination(20,TimeUnit.SECONDS))throw new IOException("Recorder did not drain");
++        if(failure!=null)throw failure;
++        Files.writeString(root.resolve("frames.csv"),frames);
++    }
++}
+diff --git a/src/smoke/java/dev/blick/PerfProbe.java b/src/smoke/java/dev/blick/PerfProbe.java
+new file mode 100644
+index 0000000000000000000000000000000000000000000000000000000000000000..c84e831f1f9fa99798665a0da4a70b3c0f25f3a89f0c06f2d16fd5ca762b0f4d
+--- /dev/null
++++ b/src/smoke/java/dev/blick/PerfProbe.java
+@@ -0,0 +1,174 @@
++package dev.blick;
++
++import io.netty.channel.*;
++import java.nio.file.*;
++import java.util.*;
++import java.util.concurrent.atomic.LongAdder;
++import net.minecraft.block.Blocks;
++import net.minecraft.client.MinecraftClient;
++import net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket;
++import net.minecraft.util.Util;
++import net.minecraft.util.math.BlockPos;
++
++/** Measure the presentation end of the pipe on each actual HUD pass, without screen capture. */
++final class PerfProbe {
++    private static final int WARM=2500, MEASURE=8000, PERIOD=WARM+MEASURE;
++    private final boolean host,viewer;
++    private final String[] modes;
++    final int fps=Integer.getInteger("blick.smoke.maxfps",120);
++    private final StringBuilder result=new StringBuilder("mode,render_fps,new_fps,frames,mean_latency_ms,p95_latency_ms,p50_gap_ms,p95_gap_ms,p99_gap_ms,longest_gap_ms,p95_game_ms,payload_mbps,rx_fps,distinct_yaw\n");
++    private final LongAdder traffic=new LongAdder(),packets=new LongAdder();
++    private long start,bytesAt,packetsAt,lastGame,lastDisplay,lastToken;
++    private int stage=-1,rendered;
++    private boolean prepared,ready,finished;
++    private FrameFilm film;
++    private UUID other;
++    private final List<Integer> latency=new ArrayList<>(),gaps=new ArrayList<>(),game=new ArrayList<>();
++    private final Set<Float> yaws=new HashSet<>();
++    static PerfProbe create(boolean host){
++        String config=System.getProperty("blick.smoke.bench","");
++        return config.isEmpty()?null:new PerfProbe(host,config.split(","));
++    }
++    private PerfProbe(boolean host,String[] modes){
++        this.host=host;viewer=host!=Boolean.getBoolean("blick.smoke.reverse");this.modes=modes;
++    }
++    private void monitor(MinecraftClient mc)throws Exception{
++        var connection=mc.getNetworkHandler().getConnection();
++        var field=Arrays.stream(connection.getClass().getDeclaredFields())
++                .filter(f->f.getType()==Channel.class).findFirst().orElseThrow();
++        field.setAccessible(true);
++        var pipe=((Channel)field.get(connection)).pipeline();
++        pipe.addBefore(pipe.context(connection).name(),"blick-counter",new ChannelInboundHandlerAdapter(){
++            @Override public void channelRead(ChannelHandlerContext ctx,Object msg) throws Exception {
++                if(msg instanceof CustomPayloadS2CPacket packet && (packet.getChannel().equals(Wire.VIEW_FRAME)
++                        || packet.getChannel().equals(Wire.FRAME))){
++                    var data=packet.getData();
++                    try {traffic.add(data.readableBytes());packets.increment();}finally{data.release();}
++                }
++                super.channelRead(ctx,msg);
++            }
++        });
++    }
++    void tick(MinecraftClient mc,Path dir)throws Exception{
++        if(finished){
++            if(host && Files.isRegularFile(dir.resolve("bench-Guest.csv")))Files.writeString(dir.resolve("finished"),"PASS");
++            return;
++        }
++        if(!prepared){
++            var players=Party.roster();
++            if(players.size()!=1)return;
++            other=players.get(0);
++            if(viewer){
++                monitor(mc);
++                if(Boolean.getBoolean("blick.smoke.record"))film=new FrameFilm();
++            }
++            if(host){
++                var server=mc.getServer();
++                UUID local=mc.player.getUuid();
++                server.execute(()->{
++                    var w=server.getOverworld();
++                    w.setTimeOfDay(10500);
++                    new Pier(w).build();
++                    for(int x=-8;x<=8;x++)for(int z=-8;z<=8;z++)
++                        w.setBlockState(new BlockPos(x,71,z),Blocks.SPRUCE_PLANKS.getDefaultState());
++                    w.setBlockState(new BlockPos(0,73,3),Blocks.STONE.getDefaultState());
++                    server.getPlayerManager().getPlayer(viewer?local:other).teleport(w,.5,72,.5,0,0);
++                    server.getPlayerManager().getPlayer(viewer?other:local).teleport(w,4000.5,72,.5,0,20);
++                });
++            }
++            prepared=true;
++        }
++        if(!ready){
++            if(Math.abs(mc.player.getX()-(viewer?.5:4000.5))>.1 || mc.player.getBlockY()!=72
++                    || mc.world.getPlayerByUuid(other)!=null || mc.world.getBlockState(mc.player.getBlockPos().down()).isAir())return;
++            Files.writeString(dir.resolve(host?"bench-h":"bench-g"),"ready");
++            ready=true;
++        }
++        if(start==0){
++            var path=dir.resolve("bench-start");
++            if(host && Files.exists(dir.resolve("bench-g")))Files.writeString(path,""+(System.currentTimeMillis()+2200));
++            if(!Files.isRegularFile(path) || Files.size(path)<12)return;
++            start=Long.parseLong(Files.readString(path));
++        }
++        if(film!=null){
++            mc.getToastManager().clear();
++            mc.inGameHud.getChatHud().clear(false);
++        }
++        long elapsed=System.currentTimeMillis()-start;
++        if(elapsed<0)return;
++        int next=(int)(elapsed/PERIOD);
++        if(next!=stage){
++            if(stage>=0)closeSample();
++            if(next==modes.length){
++                if(film!=null)film.finish();
++                Files.writeString(dir.resolve(host?"bench-Host.csv":"bench-Guest.csv"),result);
++                finished=true;return;
++            }
++            stage=next;
++            if(viewer){
++                boolean on=!modes[stage].equals("idle");
++                LiveView.selected=other;
++                BlickClient.observe.setPressed(on);
++                if(!orbit() && RemoteOrbit.active())RemoteOrbit.set(mc,null);
++            }else if(orbit()){
++                Feedback.orbitRate=Integer.parseInt(modes[stage].substring(5));
++                OrbitPass.offer();
++            }
++        }
++        if(viewer && !modes[stage].equals("idle")){
++            if(Lens.swapped!=modes[stage].equals("small") && LiveView.fresh())Lens.swap(mc);
++            if(orbit() && elapsed%PERIOD>350 && !RemoteOrbit.active() && LiveView.fresh() && !LiveView.transitioning())
++                RemoteOrbit.begin(mc);
++        }
++    }
++    private boolean orbit(){return modes[stage].startsWith("orbit");}
++    void frame(){
++        if(stage<0 || finished)return;
++        long elapsed=System.currentTimeMillis()-start-(long)stage*PERIOD;
++        if(elapsed<0 || elapsed>=PERIOD)return;
++        var mc=MinecraftClient.getInstance();
++        double t=elapsed*.001;
++        if(!viewer && mc.player!=null){
++            mc.player.setYaw((float)(38*Math.sin(t*1.36)));
++            mc.player.setPitch((float)(20+10*Math.cos(t*1.16)));
++        }
++        if(viewer && orbit() && RemoteOrbit.active()){
++            float yaw=(float)(62*Math.sin(t*1.2));
++            RemoteOrbit.turn((yaw-RemoteOrbit.goal().yaw())/.8,0);
++        }
++        if(elapsed<WARM)return;
++        long now=System.nanoTime();
++        rendered++;
++        if(lastGame==0){bytesAt=traffic.sum();packetsAt=packets.sum();}
++        else game.add((int)((now-lastGame)/1000));
++        lastGame=now;
++        if(!viewer || modes[stage].equals("idle") || !LiveView.fresh()
++                || LiveView.transitioning() || orbit()!=RemoteOrbit.active() || LiveView.received==lastToken)return;
++        lastToken=LiveView.received;
++        if(film!=null)film.record(mc,stage,modes[stage],elapsed-WARM,Util.getMeasuringTimeMs()-lastToken);
++        latency.add((int)(Util.getMeasuringTimeMs()-lastToken));
++        yaws.add(LiveView.remoteYaw);
++        if(lastDisplay!=0)gaps.add((int)((now-lastDisplay)/1000));
++        lastDisplay=now;
++    }
++    private static int percentile(List<Integer> values,double p){
++        if(values.isEmpty())return 0;
++        Collections.sort(values);
++        return values.get((int)Math.ceil(values.size()*p)-1);
++    }
++    private void closeSample(){
++        double seconds=MEASURE/1000d;
++        String line=String.format(Locale.ROOT,"%s,%.2f,%.2f,%d,%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.2f,%d%n",
++                modes[stage],rendered/seconds,latency.size()/seconds,latency.size(),
++                latency.stream().mapToInt(i->i).average().orElse(0),percentile(latency,.95),
++                percentile(gaps,.5)/1e3,percentile(gaps,.95)/1e3,percentile(gaps,.99)/1e3,
++                percentile(gaps,1)/1e3,percentile(game,.95)/1e3,(traffic.sum()-bytesAt)*8e-6/seconds,
++                (packets.sum()-packetsAt)/seconds,yaws.size());
++        System.out.print("[Blick metrics] "+line);
++        result.append(line);
++        if(viewer && !modes[stage].equals("idle") && (latency.size()<12 || yaws.size()<10))
++            throw new AssertionError("No advancing pictures "+line);
++        rendered=0;lastGame=lastDisplay=lastToken=0;
++        latency.clear();gaps.clear();game.clear();yaws.clear();
++    }
++}
+diff --git a/src/smoke/java/dev/blick/Smoke.java b/src/smoke/java/dev/blick/Smoke.java
+index 50f1243218118093f36ee28ff216bbedbe3d9ced8ec46cec8855216d721de864..8ced812efe42cb37e988500c8bda344cb48d3fedb55c60e37233ec156acd0ecc 100644
+--- a/src/smoke/java/dev/blick/Smoke.java
++++ b/src/smoke/java/dev/blick/Smoke.java
+@@ -24,6 +24,7 @@ import net.minecraft.world.level.LevelInfo;
+ // This initializer is present only in the opt-in test clients.
+ public final class Smoke implements ClientModInitializer {
+     private final boolean host="Host".equals(System.getProperty("blick.smoke.role"));
++    private final PerfProbe benchmark=PerfProbe.create(host);
+     private final Path dir=Path.of(System.getProperty("blick.smoke.dir"));
+     private int phase,ticks,hurtStep;
+     private final boolean third=Boolean.getBoolean("blick.smoke.third");
+@@ -157,7 +158,9 @@ public final class Smoke implements ClientModInitializer {
+                 catch(java.io.IOException problem){throw new IllegalStateException(problem);}
+             }
+         }
+-        net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((ctx,delta)->observeFrames());
++        net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register((ctx,delta)->{
++            if(benchmark!=null)benchmark.frame();else observeFrames();
++        });
+         ClientTickEvents.END_CLIENT_TICK.register(mc->{
+             if(done)return;
+             try {capture(mc);step(mc);} catch(Throwable ex){ex.printStackTrace();mark("FAIL-"+(host?"host":"guest"),ex.toString());done=true;mc.scheduleStop();}
+@@ -232,11 +235,16 @@ public final class Smoke implements ClientModInitializer {
+             mc.player.setPitch(32);mark("post-removed","real break");buildStage++;
+         }
+     }
++    private boolean hidden;
+     private void step(MinecraftClient mc) throws Exception {
++        if(!hidden && Boolean.getBoolean("blick.smoke.hidden")){
++            org.lwjgl.glfw.GLFW.glfwHideWindow(mc.getWindow().getHandle());hidden=true;
++        }
+         if(System.currentTimeMillis()>deadline)throw new AssertionError("Timed out in phase "+phase);
+         if(has("FAIL-guest")||has("FAIL-host")||has("finished")){done=true;mc.scheduleStop();return;}
+         mc.options.pauseOnLostFocus=false;
+-        mc.options.getMaxFps().setValue(60);
++        mc.options.getMaxFps().setValue(benchmark==null?60:benchmark.fps);
++        if(benchmark!=null && mc.options.getEnableVsync().getValue())mc.options.getEnableVsync().setValue(false);
+         if(!started && mc.getOverlay()==null && mc.currentScreen!=null){
+             if(!host && (!has("port") || scout && !has("invite")))return;
+             started=true;
+@@ -255,6 +263,7 @@ public final class Smoke implements ClientModInitializer {
+         if(!screen.equals(lastScreen)){System.out.println("[Blick test] "+screen);lastScreen=screen;}
+         if(mc.player==null || mc.world==null)return;
+         if(mc.currentScreen instanceof GameMenuScreen)mc.setScreen(null);
++        if(benchmark!=null && (!host || phase>0)){benchmark.tick(mc,dir);return;}
+         if(host && phase==9 && begin>0)checkHealth(mc);
+         if(host && phase==43 && LiveView.transitioning()){
+             if(BlickClient.target(mc)!=null)throw new AssertionError("stale aim");
