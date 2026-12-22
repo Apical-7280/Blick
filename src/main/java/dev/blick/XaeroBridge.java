@@ -2,6 +2,7 @@ package dev.blick;
 
 import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -233,15 +234,15 @@ final class XaeroBridge {
                 return null;
             }
 
-            double px = this.scale.getDouble(this.screen) / mc.getWindow().getScaleFactor();
+            final double px = this.scale.getDouble(this.screen) / mc.getWindow().getScaleFactor();
             double cx = this.cameraX.getDouble(this.screen);
             double cz = this.cameraZ.getDouble(this.screen);
             if (!(px > 0.0)) {
                 return null;
             }
 
-            double left = this.screen.width * 0.5 - cx * px;
-            double top = this.screen.height * 0.5 - cz * px;
+            final double left = this.screen.width * 0.5 - cx * px;
+            final double top = this.screen.height * 0.5 - cz * px;
             this.patches.values().removeIf(p -> p.expires < Util.getMeasuringTimeMs());
 
             for (Entry<UUID, XaeroBridge.Visible> entry : this.patches.entrySet()) {
@@ -286,12 +287,40 @@ final class XaeroBridge {
                 }
             }
 
+            Atlas.render(
+                ctx,
+                new Atlas.Projection() {
+                    @Override
+                    public int x(BlockPos p) {
+                        return (int)Math.round(left + (p.getX() + 0.5) * px);
+                    }
+
+                    @Override
+                    public int y(BlockPos p) {
+                        return (int)Math.round(top + (p.getZ() + 0.5) * px);
+                    }
+
+                    @Override
+                    public boolean visible(BlockPos p) {
+                        return this.x(p) > -100
+                            && this.x(p) < XaeroBridge.this.screen.width + 100
+                            && this.y(p) > -100
+                            && this.y(p) < XaeroBridge.this.screen.height + 100;
+                    }
+                },
+                List.of()
+            );
+
             for (BlickClient.Ping ping : BlickClient.pings) {
                 double tx = left + (ping.pos().getX() + 0.5) * px;
                 double ty = top + (ping.pos().getZ() + 0.5) * px;
                 if (tx >= 0.0 && ty >= 0.0 && tx < this.screen.width && ty < this.screen.height) {
                     TacticalUi.pulse(ctx, ping, (int)tx, (int)ty, 24);
-                    TacticalUi.glyph(ctx, ping.type(), (int)tx, (int)ty, 1, 0xFF000000 | Wire.COLORS[ping.type()]);
+                    if (ping.target() != null) {
+                        TacticalUi.corners(ctx, (int)tx - 10, (int)ty - 10, 21, 21, 5, -12430);
+                    } else {
+                        TacticalUi.glyph(ctx, ping.type(), (int)tx, (int)ty, 1, 0xFF000000 | Wire.COLORS[ping.type()]);
+                    }
                 }
             }
         } catch (IllegalAccessException var28) {

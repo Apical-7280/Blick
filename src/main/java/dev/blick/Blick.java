@@ -1,5 +1,6 @@
 package dev.blick;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -8,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
@@ -39,6 +41,79 @@ public final class Blick implements ModInitializer {
     @Override
     public void onInitialize() {
         PartyRelay.register();
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+            if (entity instanceof ServerPlayerEntity p) {
+                for (ServerPlayerEntity viewer : p.getServerWorld().getPlayers()) {
+                    if (PartyRelay.together(viewer, p) && ServerPlayNetworking.canSend(viewer, Wire.FALL)) {
+                        PacketByteBuf out = PacketByteBufs.create();
+                        out.writeUuid(p.getUuid());
+                        out.writeBlockPos(p.getBlockPos());
+                        ServerPlayNetworking.send(viewer, Wire.FALL, out);
+                    }
+                }
+            }
+        });
+        ServerPlayNetworking.registerGlobalReceiver(Wire.TRACK, (server, p, h, buf, r) -> {
+            if (buf.readableBytes() == 16) {
+                UUID id = buf.readUuid();
+                server.execute(() -> {
+                    ServerPlayerEntity target = server.getPlayerManager().getPlayer(id);
+                    if (target != null && target.isAlive() && PartyRelay.together(p, target) && ready(lastSignal, p, 6)) {
+                        PartyRelay.signal(p, 8, target.getBlockPos(), id);
+                    }
+                });
+            }
+        });
+        ServerPlayNetworking.registerGlobalReceiver(
+            Wire.ROUTE,
+            (server, p, h, buf, r) -> {
+                if (buf.readableBytes() >= 1) {
+                    int count = buf.readUnsignedByte();
+                    if (count <= 24 && count != 1 && buf.readableBytes() == count * 8) {
+                        List<BlockPos> points = new ArrayList<>();
+
+                        for (int i = 0; i < count; i++) {
+                            points.add(buf.readBlockPos());
+                        }
+
+                        server.execute(
+                            () -> {
+                                if (server.getPlayerManager().getPlayer(p.getUuid()) == p && ready(lastSignal, p, 6)) {
+                                    ServerWorld world = p.getServerWorld();
+                                    List<ServerPlayerEntity> allies = world.getPlayers().stream().filter(q -> PartyRelay.together(p, q)).toList();
+                                    BlockPos prev = null;
+
+                                    for (BlockPos node : points) {
+                                        if (prev != null && prev.getSquaredDistance(node) > 144.0
+                                            || !world.isChunkLoaded(node)
+                                            || allies.stream().noneMatch(q -> sees(q, node))) {
+                                            p.sendMessage(Text.literal("路线过长或离开了共享视野"), true);
+                                            return;
+                                        }
+
+                                        prev = node;
+                                    }
+
+                                    for (ServerPlayerEntity ally : allies) {
+                                        if (ServerPlayNetworking.canSend(ally, Wire.ROUTE)) {
+                                            PacketByteBuf out = PacketByteBufs.create();
+                                            out.writeUuid(p.getUuid());
+                                            out.writeByte(count);
+
+                                            for (BlockPos node : points) {
+                                                out.writeBlockPos(node);
+                                            }
+
+                                            ServerPlayNetworking.send(ally, Wire.ROUTE, out);
+                                        }
+                                    }
+                                }
+                            }
+                        );
+                    }
+                }
+            }
+        );
         VideoRelay.register(watching);
         ServerPlayNetworking.registerGlobalReceiver(
             Wire.WATCH,
@@ -74,7 +149,7 @@ public final class Blick implements ModInitializer {
                 if (type < Wire.NAMES.length && ready(lastSignal, player, 6)) {
                     ServerWorld world = player.getServerWorld();
                     if (world.isChunkLoaded(pos) && !world.getPlayers().stream().noneMatch(p -> PartyRelay.together(player, p) && sees(p, pos))) {
-                        PartyRelay.signal(player, type, pos);
+                        PartyRelay.signal(player, type, pos, null);
                     } else {
                         player.sendMessage(Text.literal("此处已离开共享视野"), true);
                     }

@@ -97,7 +97,7 @@ final class TacticalUi {
 
     static void pulse(DrawContext ctx, BlickClient.Ping ping, int x, int y, int max) {
         if (!Feedback.reducedMotion) {
-            long elapsed = 5500L - (ping.expires() - Util.getMeasuringTimeMs());
+            long elapsed = ping.lifetime() - (ping.expires() - Util.getMeasuringTimeMs());
             if (elapsed >= 0L && elapsed < 1400L) {
                 ctx.draw();
 

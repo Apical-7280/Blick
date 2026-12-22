@@ -2,6 +2,7 @@ package dev.blick;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -189,7 +190,7 @@ final class CornerMap extends Screen {
             boolean inside = this.map.inside(px, py);
             int bx = this.map.bx(px, py);
             int bz = this.map.bz(px, py);
-            int floor = this.subject == null ? this.client.player.getBlockY() - 1 : this.patches.get(this.subject).center.getY() - 1;
+            final int floor = this.subject == null ? this.client.player.getBlockY() - 1 : this.patches.get(this.subject).center.getY() - 1;
             c.enableScissor(x, y, x + 2 * r, y + 2 * r);
 
             for (CornerMap.Patch patch : this.patches.values()) {
@@ -214,6 +215,22 @@ final class CornerMap extends Screen {
                 }
             }
 
+            Atlas.render(c, new Atlas.Projection() {
+                @Override
+                public int x(BlockPos p) {
+                    return CornerMap.this.map.sx(p);
+                }
+
+                @Override
+                public int y(BlockPos p) {
+                    return CornerMap.this.map.sy(p);
+                }
+
+                @Override
+                public boolean visible(BlockPos p) {
+                    return Math.abs(p.getY() - floor) <= 3 && CornerMap.this.map.inside(this.x(p), this.y(p));
+                }
+            }, List.of());
             if (!this.nativeMap) {
                 TacticalUi.face(c, this.subject == null ? this.client.player.getUuid() : this.subject, cx - 5, cy - 5, 10);
                 c.drawBorder(cx - 6, cy - 6, 12, 12, -8853054);

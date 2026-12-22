@@ -98,6 +98,11 @@ final class BlickSettings extends Screen {
             return false;
         }
 
+        if (mx >= this.x + 108 && mx < this.x + 164 && my >= this.y + 5 && my < this.y + 23) {
+            this.client.setScreen(new HudLayout(this));
+            return true;
+        }
+
         int h = this.hovered(mx, my);
         if (h >= 0) {
             this.row = h;
@@ -150,6 +155,9 @@ final class BlickSettings extends Screen {
             case 262:
                 this.change(1);
                 break;
+            case 76:
+                this.client.setScreen(new HudLayout(this));
+                break;
             case 257:
             case 335:
                 this.apply();
@@ -178,8 +186,16 @@ final class BlickSettings extends Screen {
         TacticalUi.corners(c, this.x, this.y, 300, 224, 8, -8853054);
         c.drawTextWithShadow(this.textRenderer, "BLICK", this.x + 13, this.y + 11, -8853054);
         c.drawTextWithShadow(this.textRenderer, "协作设置", this.x + 55, this.y + 10, -1050369);
+        c.fill(
+            this.x + 108,
+            this.y + 5,
+            this.x + 164,
+            this.y + 23,
+            mx >= this.x + 108 && mx < this.x + 164 && my >= this.y + 5 && my < this.y + 23 ? -13613742 : -15127754
+        );
+        c.drawCenteredTextWithShadow(this.textRenderer, "布局  L", this.x + 136, this.y + 10, -8853054);
         String team = Party.team.isEmpty() ? "未分队" : Party.team;
-        String status = this.textRenderer.trimToWidth(team, 94) + "  ·  " + Party.size() + " 名队友";
+        String status = this.textRenderer.trimToWidth(team, 58) + "  ·  " + Party.size() + " 名队友";
         c.drawTextWithShadow(this.textRenderer, status, this.x + 286 - this.textRenderer.getWidth(status), this.y + 10, -6178618);
         c.fill(this.x + 9, this.y + 27, this.x + 291, this.y + 28, -13613742);
 

@@ -13,6 +13,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.network.PacketByteBuf;
 import net.minecraft.util.Util;
+import net.minecraft.util.math.BlockPos;
 
 final class Party {
     private static Map<UUID, Party.Member> members = Map.of();
@@ -32,8 +33,9 @@ final class Party {
                     float hp = b.readFloat();
                     float max = b.readFloat();
                     int distance = b.readVarInt();
+                    BlockPos pos = b.readBlockPos();
                     if (Float.isFinite(hp + max) && hp >= 0.0F && max > 0.0F && distance >= 0) {
-                        next.put(id, new Party.Member(id, Math.min(hp, max), max, distance));
+                        next.put(id, new Party.Member(id, Math.min(hp, max), max, distance, pos));
                     }
                 }
 
@@ -99,6 +101,16 @@ final class Party {
         return members.values().stream().filter(m -> m.health > 0.0F).map(Party.Member::id).sorted().toList();
     }
 
+    static BlockPos position(UUID id, BlockPos fallback) {
+        Party.Member m = members.get(id);
+        return m == null ? fallback : m.pos;
+    }
+
+    static float hp(UUID id) {
+        Party.Member m = members.get(id);
+        return m == null ? 0.0F : m.health / m.max;
+    }
+
     static boolean critical(UUID id) {
         Party.Member m = members.get(id);
         return m != null && m.critical();
@@ -111,11 +123,19 @@ final class Party {
     private static void replace(MinecraftClient mc, Map<UUID, Party.Member> next) {
         boolean removed = !next.keySet().containsAll(members.keySet());
         members = next;
+
+        for (Party.Member member : next.values()) {
+            if (member.health > 0.0F) {
+                Atlas.sample(member.id, member.pos);
+            }
+        }
+
         if (removed) {
+            Atlas.prune(mc);
             LiveView.prune(mc);
             AllyAlerts.prune(mc);
             Emotes.prune(mc);
-            BlickClient.pings.removeIf(p -> !allowed(mc, p.owner()));
+            BlickClient.pings.removeIf(p -> !allowed(mc, p.owner()) || p.target() != null && !allowed(mc, p.target()));
 
             for (BlickClient.Ping ping : BlickClient.pings) {
                 ping.answers().keySet().removeIf(id -> !allowed(mc, id));
@@ -176,58 +196,45 @@ final class Party {
 
             for (int rows = Math.min(4, list.size()); rows >= 1; rows--) {
                 int height = 19 + rows * 23;
+                BlickClient.HudBox spot = HudLayout.locate(HudLayout.Part.ROSTER, w, h, width, height, occupied);
+                if (spot != null) {
+                    int x = spot.left();
+                    int y = spot.top();
+                    occupied.add(new BlickClient.HudBox(x - 2, y - 2, x + width + 2, y + height + 2));
+                    c.fill(x, y, x + width, y + height, -451929050);
+                    c.fill(x, y, x + width, y + 17, -232507066);
+                    c.fill(x, y, x + 2, y + 17, -8853054);
+                    c.drawTextWithShadow(mc.textRenderer, "队友", x + 7, y + 4, -1050369);
+                    String count = rows < list.size() ? rows + " / " + list.size() : list.size() + " 人";
+                    c.drawTextWithShadow(mc.textRenderer, count, x + width - 6 - mc.textRenderer.getWidth(count), y + 4, -6178618);
 
-                for (int x : new int[]{7, w - width - 7}) {
-                    for (int y = 7; y + height < h - 28; y += 5) {
-                        boolean fits = true;
-
-                        for (BlickClient.HudBox box : occupied) {
-                            if (box.overlaps(x - 2, y - 2, x + width + 2, y + height + 2)) {
-                                fits = false;
-                                break;
-                            }
+                    for (int i = 0; i < rows; i++) {
+                        Party.Member m = list.get(i);
+                        int top = y + 18 + i * 23;
+                        boolean active = m.id.equals(LiveView.watching);
+                        if (active) {
+                            c.fill(x + 1, top, x + width - 1, top + 22, -14663107);
                         }
 
-                        if (fits) {
-                            occupied.add(new BlickClient.HudBox(x - 2, y - 2, x + width + 2, y + height + 2));
-                            c.fill(x, y, x + width, y + height, -451929050);
-                            c.fill(x, y, x + width, y + 17, -232507066);
-                            c.fill(x, y, x + 2, y + 17, -8853054);
-                            c.drawTextWithShadow(mc.textRenderer, "队友", x + 7, y + 4, -1050369);
-                            String count = rows < list.size() ? rows + " / " + list.size() : list.size() + " 人";
-                            c.drawTextWithShadow(mc.textRenderer, count, x + width - 6 - mc.textRenderer.getWidth(count), y + 4, -6178618);
-
-                            for (int i = 0; i < rows; i++) {
-                                Party.Member m = list.get(i);
-                                int top = y + 18 + i * 23;
-                                boolean active = m.id.equals(LiveView.watching);
-                                if (active) {
-                                    c.fill(x + 1, top, x + width - 1, top + 22, -14663107);
-                                }
-
-                                TacticalUi.face(c, m.id, x + 5, top + 4, 14);
-                                String dist = m.health == 0.0F ? "倒下" : m.distance + "m";
-                                int right = x + width - 6;
-                                int left = x + 24;
-                                int dx = right - mc.textRenderer.getWidth(dist);
-                                int color = m.critical() ? -35221 : -8853054;
-                                c.drawTextWithShadow(
-                                    mc.textRenderer, mc.textRenderer.trimToWidth(BlickClient.name(mc, m.id), dx - left - 4), left, top + 3, -1050369
-                                );
-                                c.drawTextWithShadow(mc.textRenderer, dist, dx, top + 3, m.critical() ? color : -6178618);
-                                c.fill(left, top + 15, right, top + 18, -13613742);
-                                c.fill(left, top + 15, left + Math.round((right - left) * m.health / m.max), top + 18, color);
-                            }
-
-                            return;
-                        }
+                        TacticalUi.face(c, m.id, x + 5, top + 4, 14);
+                        String dist = m.health == 0.0F ? "倒下" : m.distance + "m";
+                        int right = x + width - 6;
+                        int left = x + 24;
+                        int dx = right - mc.textRenderer.getWidth(dist);
+                        int color = m.critical() ? -35221 : -8853054;
+                        c.drawTextWithShadow(mc.textRenderer, mc.textRenderer.trimToWidth(BlickClient.name(mc, m.id), dx - left - 4), left, top + 3, -1050369);
+                        c.drawTextWithShadow(mc.textRenderer, dist, dx, top + 3, m.critical() ? color : -6178618);
+                        c.fill(left, top + 15, right, top + 18, -13613742);
+                        c.fill(left, top + 15, left + Math.round((right - left) * m.health / m.max), top + 18, color);
                     }
+
+                    return;
                 }
             }
         }
     }
 
-    record Member(UUID id, float health, float max, int distance) {
+    record Member(UUID id, float health, float max, int distance, BlockPos pos) {
         boolean critical() {
             return this.health <= this.max * 0.3F;
         }

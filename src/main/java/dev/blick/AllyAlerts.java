@@ -1,6 +1,5 @@
 package dev.blick;
 
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -104,43 +103,10 @@ final class AllyAlerts {
 
             int keyWidth = canWatch ? mc.textRenderer.getWidth(key) + 15 : 0;
             int w = Math.min(148 + keyWidth, width / 2 - 4);
-            int x = 0;
-            int y = 0;
-            ArrayList<Integer> columns = new ArrayList<>();
-            columns.add((width - w) / 2);
-            columns.add(7);
-            columns.add(width - w - 7);
-
-            for (BlickClient.HudBox b : occupied) {
-                columns.add(b.left() - w - 5);
-                columns.add(b.right() + 5);
-            }
-
-            boolean found = false;
-
-            for (int row = 7; row + 31 < height - 25 && !found; row += 8) {
-                for (int col : columns) {
-                    if (col >= 4 && col + w <= width - 4) {
-                        boolean safe = true;
-
-                        for (BlickClient.HudBox b : occupied) {
-                            if (b.overlaps(col, row, col + w, row + 31)) {
-                                safe = false;
-                                break;
-                            }
-                        }
-
-                        if (safe) {
-                            x = col;
-                            y = row;
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (found) {
+            BlickClient.HudBox spot = HudLayout.locate(HudLayout.Part.HURT, width, height, w, 31, occupied);
+            if (spot != null) {
+                int x = spot.left();
+                int y = spot.top();
                 occupied.add(new BlickClient.HudBox(x - 2, y - 2, x + w + 2, y + 32));
                 float t = Feedback.reducedMotion
                     ? 1.0F
