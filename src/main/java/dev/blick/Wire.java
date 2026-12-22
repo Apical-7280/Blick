@@ -10,6 +10,7 @@ public final class Wire {
     static final int MAX_NODES=24, ROUTE_MS=45000, TRACK_MS=15000;
     static final int COOP=0, TEAM_ONLY=1, PRIVATE=2;
     static final Identifier HURT = id("hurt"), DEMAND = id("demand"), CAPTURE = id("capture");
+    static final Identifier RATES=id("rates_v10");
     static final Identifier ORBIT_OFFER=id("orbit_offer_v9"), ORBIT_DEMAND=id("orbit_demand_v9"),
             ORBIT_CAPTURE=id("orbit_capture_v9"), ORBIT_DECLINE=id("orbit_decline_v9");
     static final Identifier VIEW_FRAME=id("view_frame_v9"),PICK=id("pick_v9"),PICK_SEND=id("pick_send_v9");

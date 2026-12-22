@@ -56,5 +56,5 @@ for key, (voice, notes) in patterns.items():
 (assets/"sounds.json").write_text(json.dumps(index, indent=2)+"\n", encoding="utf-8")
 out = root/"build/distributions"
 out.mkdir(exist_ok=True, parents=True)
-sf.write(out/"Blick-0.9.0-cues.wav", np.concatenate(clips), rate)
+sf.write(out/"Blick-0.10.0-cues.wav", np.concatenate(clips), rate)
 print("Verified",len(patterns),"mono Vorbis cues at",rate,"Hz")

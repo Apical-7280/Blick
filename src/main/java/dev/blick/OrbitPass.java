@@ -51,10 +51,14 @@ public final class OrbitPass {
 
     static void offer(){
         int rate=failed?0:Feedback.orbitRate;
-        if(announced==rate || !ClientPlayNetworking.canSend(Wire.ORBIT_OFFER))return;
-        var out=PacketByteBufs.create();out.writeByte(rate);
-        ClientPlayNetworking.send(Wire.ORBIT_OFFER,out);
-        announced=rate;
+        boolean fast=ClientPlayNetworking.canSend(Wire.RATES);
+        int stream=StreamBudget.configured(Feedback.streamRate,Feedback.bandwidth);
+        int limits=fast?(stream<<8)|rate:Math.min(rate,20);
+        if(announced==limits || !fast && !ClientPlayNetworking.canSend(Wire.ORBIT_OFFER))return;
+        var out=PacketByteBufs.create();
+        if(fast)out.writeShort(limits);else out.writeByte(limits);
+        ClientPlayNetworking.send(fast?Wire.RATES:Wire.ORBIT_OFFER,out);
+        announced=limits;
     }
     static void reset(){
         if(surface!=null)surface.delete();
@@ -96,7 +100,6 @@ public final class OrbitPass {
             decline(seq,Wire.ORBIT_UNSUPPORTED);return;
         }
         long now=Util.getMeasuringTimeMs();
-        if(now-lastCapture<1000/Feedback.orbitRate-12)return;
         Vec3d pos=position(mc,pose,delta);
         if(pos==null){decline(seq,Wire.ORBIT_BLOCKED);return;}
         var original=mc.getFramebuffer();

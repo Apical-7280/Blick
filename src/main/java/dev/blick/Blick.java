@@ -80,6 +80,7 @@ public final class Blick implements ModInitializer {
                         return;
                     }
                     watching.put(player.getUuid(), target);
+                    VideoRelay.advise(player,target);
                 }
                 updateBroadcasters(server);
             });
@@ -131,13 +132,15 @@ public final class Blick implements ModInitializer {
                 for (var world : server.getWorlds()) sendMap(world);
             }
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> server.execute(()->{
             UUID id = handler.player.getUuid();
+            var current=server.getPlayerManager().getPlayer(id);
+            if(current!=null && current.networkHandler!=handler)return;
             watching.remove(id); broadcasters.remove(id); mapReaders.remove(id);
             VideoRelay.forget(id);
             PartyRelay.forget(id);
             lastSignal.remove(id); lastEmote.remove(id);
-        });
+        }));
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             watching.clear(); broadcasters.clear(); mapReaders.clear(); nextMapTick=0;
             PartyRelay.clear(); HealthRelay.clear(); VideoRelay.clear(); lastSignal.clear(); lastEmote.clear();

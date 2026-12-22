@@ -24,8 +24,14 @@ loom {
                 client()
                 source sourceSets.smoke
                 runDir "build/smoke/" + session + "/" + role
-                programArgs '--username', role, '--width', '960', '--height', '540'
-                vmArgs '-Xmx1G', "-Dblick.smoke.record=" + project.hasProperty("smokeRecord"), "-Dblick.smoke.third=" + project.hasProperty("smokeThird"), "-Dblick.smoke.role=" + role, "-Dblick.smoke.dir=" + outputDir.absolutePath
+                boolean hd=project.hasProperty('smokeHD')
+                programArgs '--username', role, '--width', (hd?'1920':'960'), '--height', (hd?'1080':'540')
+                vmArgs '-Dblick.smoke.hd=' + hd
+                vmArgs '-Dblick.smoke.bench=' + (project.findProperty('smokeBench') ?: ''), '-Dblick.smoke.maxfps=' + (project.findProperty('smokeMaxFps') ?: '120'), '-Dblick.smoke.reverse=' + project.hasProperty('smokeReverse')
+                vmArgs '-Dblick.smoke.hidden=' + project.hasProperty('smokeHidden')
+                vmArgs(hd?'-Xmx2G':'-Xmx1G', "-Dblick.smoke.record=" + project.hasProperty("smokeRecord"),
+                    "-Dblick.smoke.third=" + project.hasProperty("smokeThird"), "-Dblick.smoke.role=" + role,
+                    "-Dblick.smoke.dir=" + outputDir.absolutePath)
             }
         }
     }

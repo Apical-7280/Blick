@@ -19,7 +19,9 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.*;
 final class Feedback {
     static final String[] CUES={"retreat","push","on_way","attack","assist","need_vision","missing","enemy_vision","mark","caution","hold","bait","clear","hurt","critical","reply"};
     private static final Path FILE=FabricLoader.getInstance().getConfigDir().resolve("blick/feedback.properties");
-    static int volume=65,sharing=Wire.COOP,orbitRate=10;
+    static int volume=65,streamRate=60,orbitRate=60;
+    static volatile int sharing=Wire.COOP;
+    static int bandwidth;
     static boolean stats;
     static int bodyMode=1;
     static int speed=1;
@@ -35,7 +37,9 @@ final class Feedback {
             Properties p=new Properties();
             try(var in=Files.newInputStream(FILE)){
                 p.load(in);
-                orbitRate=switch(p.getProperty("orbitRate","10")){case "0"->0;case "20"->20;default->10;};
+                streamRate=loadRate(p,"streamRate",false);
+                bandwidth=switch(p.getProperty("bandwidth","0")){case "4"->4;case "8"->8;case "12"->12;default->0;};
+                orbitRate=loadRate(p,"orbitRate",true);
                 speed=switch(p.getProperty("speed","1")){case "0"->0;case "2"->2;default->1;};
                 stats=Boolean.parseBoolean(p.getProperty("stats","false"));
                 bodyMode=switch(p.getProperty("bodyMode","1")){case "0"->0;case "2"->2;default->1;};
@@ -75,8 +79,17 @@ final class Feedback {
         Party.tick(mc);
         if(save())BlickClient.hint(mc,"协作设置已保存");
     }
+    private static int loadRate(Properties p,String key,boolean orbit){
+        try{
+            int fps=Integer.parseInt(p.getProperty(key,"60"));
+            if(orbit?FrameClock.validOrbit(fps):FrameClock.valid(fps))return fps;
+        }catch(NumberFormatException ignored){}
+        return 60;
+    }
     private static boolean save(){
         var p=new Properties();
+        p.setProperty("streamRate",String.valueOf(streamRate));
+        p.setProperty("bandwidth",String.valueOf(bandwidth));
         p.setProperty("orbitRate",String.valueOf(orbitRate));
         p.setProperty("speed",String.valueOf(speed));
         p.setProperty("stats",String.valueOf(stats));
