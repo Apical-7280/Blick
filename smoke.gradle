@@ -1,0 +1,37 @@
+sourceSets {
+    smoke {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+    }
+}
+def session = project.findProperty('smokeSession') ?: 'local'
+if (!(session ==~ /[A-Za-z0-9_-]+/)) throw new GradleException('Invalid smoke session name')
+def outputDir = file("build/smoke/" + session)
+if (project.hasProperty("smokeXaero")) {
+    dependencies.add("modLocalRuntime", files("build/xaero-test.jar","build/xaerolib-test.jar"))
+}
+if (project.hasProperty("smokeMini")) {
+    dependencies.add("modLocalRuntime", files("build/minimap-test.jar"))
+}
+loom {
+    mods {
+        blick { sourceSet sourceSets.main }
+        blick_smoke { sourceSet sourceSets.smoke }
+    }
+    runs {
+        ['Host','Guest','Scout'].each { role ->
+            create("smoke" + role) {
+                client()
+                source sourceSets.smoke
+                runDir "build/smoke/" + session + "/" + role
+                programArgs '--username', role, '--width', '960', '--height', '540'
+                vmArgs '-Xmx1G', "-Dblick.smoke.record=" + project.hasProperty("smokeRecord"), "-Dblick.smoke.third=" + project.hasProperty("smokeThird"), "-Dblick.smoke.role=" + role, "-Dblick.smoke.dir=" + outputDir.absolutePath
+            }
+        }
+    }
+}
+tasks.matching { it.name in ['runSmokeHost','runSmokeGuest','runSmokeScout'] }.configureEach {
+    doLast {
+        if (!new File(outputDir, 'finished').exists()) throw new GradleException('Multiplayer smoke test failed: ' + outputDir)
+    }
+}

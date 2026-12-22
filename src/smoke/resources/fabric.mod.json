@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"blick_smoke","version":"1","name":"Blick multiplayer smoke test","environment":"client","entrypoints":{"client":["dev.blick.Smoke"]}}
