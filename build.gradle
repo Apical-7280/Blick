@@ -1,0 +1,33 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap' version '1.14.10'
+}
+group = 'dev.blick'
+version = '0.7.0'
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:1.20.1'
+    mappings 'net.fabricmc:yarn:1.20.1+build.10:v2'
+    modImplementation 'net.fabricmc:fabric-loader:0.17.3'
+    modImplementation 'net.fabricmc.fabric-api:fabric-api:0.92.12+1.20.1'
+}
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+def bundledApi = configurations.create('bundledApi') { transitive = false }
+dependencies.add('bundledApi', 'net.fabricmc.fabric-api:fabric-api:0.92.12+1.20.1')
+tasks.register('demoZip', Zip) {
+    dependsOn tasks.remapJar
+    archiveFileName = "Blick-${project.version}-MC1.20.1-Fabric.zip"
+    destinationDirectory = layout.buildDirectory.dir('distributions')
+    into('mods') {
+        from tasks.remapJar.archiveFile
+        from bundledApi
+    }
+    from 'README.md'
+}

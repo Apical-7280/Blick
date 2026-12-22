@@ -1,0 +1,31 @@
+# Gradle, Fabric Loom and local Minecraft instances
+.gradle/
+build/
+run/
+out/
+logs/
+crash-reports/
+
+# Release assets belong on GitHub Releases
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.zip
+*.mp4
+*.bmp
+*.log
+*.jfr
+*.hprof
+
+# Tools and local configuration
+__pycache__/
+*.py[cod]
+.venv/
+.idea/
+.vscode/
+*.iml
+.env
+.env.*
+!.env.example
+local.properties
+.DS_Store
+Thumbs.db
