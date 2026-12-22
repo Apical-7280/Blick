@@ -1,0 +1,6 @@
+role=source
+resolution=960x540
+chunks=4
+gameLimit=60
+gpu=NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2
+record=false

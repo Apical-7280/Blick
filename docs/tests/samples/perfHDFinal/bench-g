@@ -1,0 +1,6 @@
+role=viewer
+resolution=1920x1080
+chunks=10
+gameLimit=160
+gpu=NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2
+record=false
